@@ -43,6 +43,18 @@ export {
   ARIA_EXT,
   type AriaOutcome,
 } from './aria.js';
+export {
+  collectLayout,
+  findLayoutProblems,
+  measureLayout,
+  partialOverlap,
+  DEFAULT_MIN_TARGET,
+  type LayoutKind,
+  type LayoutNode,
+  type LayoutOptions,
+  type LayoutProblem,
+  type ResolvedLayoutOptions,
+} from './layout.js';
 export { safeName, resolveUrl } from './names.js';
 export { storiesFromIndex, fetchStorybookPages } from './storybook.js';
 export { startVite, type RunningServer } from './vite.js';

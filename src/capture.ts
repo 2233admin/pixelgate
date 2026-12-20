@@ -5,6 +5,7 @@ import { pngCodec, type Codec, type Matcher } from './compare.js';
 import { HIDE_ATTR, IMPACTS, type A11yOptions, type PageSnap, type ResolvedChecks, type ResolvedConfig, type ResolvedTarget } from './config.js';
 import type { A11yViolation, HttpError } from './report.js';
 import { safeName } from './names.js';
+import { collectLayout, findLayoutProblems, type LayoutProblem } from './layout.js';
 import { matchesAny } from './storybook.js';
 
 export { safeName };
@@ -97,6 +98,10 @@ export interface CaptureResult {
   blocked?: string[];
   a11y?: A11yViolation[];
   overflowPx?: number;
+  /** Geometry findings (`checks.layout`), merged and capped. */
+  layout?: LayoutProblem[];
+  /** Findings past the cap. */
+  layoutDropped?: number;
   /** Normalised ARIA snapshot, when `ariaSnapshot` is on for this snapshot. */
   aria?: string;
   /** Full size of a screenshot that `maxHeight`/`maxWidth` cut off. */
@@ -586,6 +591,12 @@ export async function shoot(
   if (target.checks.overflow) {
     const px = await measureOverflow(page);
     if (px > 0) r.overflowPx = px;
+  }
+  if (target.checks.layout) {
+    const nodes = await collectLayout(page, rootOf(page, snap), target.checks.layout, cfg.timeoutMs);
+    const { problems, dropped } = findLayoutProblems(nodes, target.checks.layout);
+    if (problems.length) r.layout = problems;
+    if (dropped) r.layoutDropped = dropped;
   }
   if (target.checks.a11y) {
     const v = await runAxe(page, rootOf(page, snap), target.checks.a11y);

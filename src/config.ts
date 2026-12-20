@@ -6,11 +6,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { devices, type Page } from 'playwright';
 import { CODECS, COMPARATORS, type Codec, type Comparator } from './compare.js';
+import { DEFAULT_MIN_TARGET, type LayoutOptions, type ResolvedLayoutOptions } from './layout.js';
 
 export type BrowserName = 'chromium' | 'firefox' | 'webkit';
 export type Status = 'unchanged' | 'changed' | 'added' | 'updated' | 'removed' | 'error';
 /** Findings that need no baseline. Counted in the summary; failing only when listed in `failOn`. */
-export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'consoleErrors' | 'httpErrors';
+export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'layout' | 'consoleErrors' | 'httpErrors';
 /** What `failOn` can list: snapshot statuses and check findings. */
 export type FailOn = Status | CheckName;
 export type Impact = 'minor' | 'moderate' | 'serious' | 'critical';
@@ -36,6 +37,11 @@ export interface Checks {
   a11y?: boolean | A11yOptions;
   /** Measure how far the page reaches past the right edge of the viewport. */
   overflow?: boolean;
+  /**
+   * Geometry findings from the boxes the browser laid out, with no baseline: siblings that
+   * partly cover each other, boxes that cut content off, controls under 24px (see `LayoutOptions`).
+   */
+  layout?: boolean | LayoutOptions;
   /** Console messages of level error while the page rendered. */
   consoleErrors?: boolean | LogCheckOptions;
   /** Responses with status 400 or more, and failed requests, while the page rendered. */
@@ -45,12 +51,13 @@ export interface Checks {
 export interface ResolvedChecks {
   a11y?: Required<A11yOptions>;
   overflow: boolean;
+  layout?: ResolvedLayoutOptions;
   consoleErrors?: Required<LogCheckOptions>;
   httpErrors?: Required<LogCheckOptions>;
 }
 
 export const STATUSES: Status[] = ['unchanged', 'changed', 'added', 'updated', 'removed', 'error'];
-export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'consoleErrors', 'httpErrors'];
+export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'layout', 'consoleErrors', 'httpErrors'];
 export const IMPACTS: Impact[] = ['minor', 'moderate', 'serious', 'critical'];
 const DEFAULT_A11Y_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
@@ -277,7 +284,7 @@ export interface Config {
   /**
    * Statuses and check findings that make `run` exit non-zero.
    * Default `['changed', 'error']`, plus `'added'` when `update` is `none`.
-   * Add `'pageErrors'`, `'a11y'`, `'overflow'`, `'consoleErrors'` or `'httpErrors'` to make those checks gate too.
+   * Add `'pageErrors'`, `'a11y'`, `'overflow'`, `'layout'`, `'consoleErrors'` or `'httpErrors'` to make those checks gate too.
    */
   failOn?: FailOn[];
 }
@@ -377,6 +384,18 @@ export function resolveChecks(where: string, global: Checks | undefined, own: Ch
     const minImpact = o.minImpact ?? 'minor';
     if (!IMPACTS.includes(minImpact)) throw new Error(`${where}: \`checks.a11y.minImpact\` must be one of ${IMPACTS.join(', ')}`);
     out.a11y = { tags: o.tags ?? DEFAULT_A11Y_TAGS, disableRules: o.disableRules ?? [], minImpact };
+  }
+  if (merged.layout) {
+    const o = merged.layout === true ? {} : merged.layout;
+    const minTarget = o.minTarget ?? DEFAULT_MIN_TARGET;
+    if (minTarget !== false && (typeof minTarget !== 'number' || !(minTarget >= 0))) {
+      throw new Error(`${where}: \`checks.layout.minTarget\` must be a number of pixels, or false`);
+    }
+    const ignore = o.ignore ?? [];
+    if (!Array.isArray(ignore) || ignore.some((x) => typeof x !== 'string')) {
+      throw new Error(`${where}: \`checks.layout.ignore\` must be a list of CSS selectors`);
+    }
+    out.layout = { overlap: o.overlap ?? true, clipped: o.clipped ?? true, minTarget, ignore };
   }
   for (const c of ['consoleErrors', 'httpErrors'] as const) {
     if (!merged[c]) continue;
