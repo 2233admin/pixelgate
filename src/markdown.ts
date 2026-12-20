@@ -87,6 +87,7 @@ const CHECK_LABEL: Record<CheckName, string> = {
   pageErrors: 'with page errors',
   a11y: 'with accessibility violations',
   overflow: 'overflowing the viewport',
+  layout: 'with layout problems',
   consoleErrors: 'with console errors',
   httpErrors: 'with failed requests',
 };
@@ -113,6 +114,10 @@ function headline(report: Report, id?: string): string[] {
 
 function checkDetail(r: SnapshotResult, c: CheckName): string {
   if (c === 'overflow') return `${r.overflowPx}px past the right edge`;
+  if (c === 'layout') {
+    const p = r.layout![0]!;
+    return firstOf(`${p.kind}: ${p.selector}${p.other ? ` and ${p.other}` : ''}, ${p.detail}`, r.layout!.length + (r.layoutDropped ?? 0));
+  }
   if (c === 'pageErrors') return firstOf(r.pageErrors![0]!, r.pageErrors!.length);
   if (c === 'consoleErrors') return firstOf(r.consoleErrors![0]!, r.consoleErrors!.length + (r.consoleErrorsDropped ?? 0));
   if (c === 'httpErrors') {

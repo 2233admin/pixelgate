@@ -55,7 +55,7 @@ input[type=range] { width:100%; }
 const report = JSON.parse(document.getElementById('data').textContent);
 const STATUSES = ['changed', 'error', 'removed', 'added', 'updated', 'unchanged'];
 const s = report.summary;
-const findings = (r) => [r.pageErrors?.length && 'pageErrors', r.a11y?.length && 'a11y', r.overflowPx && 'overflow', r.consoleErrors?.length && 'consoleErrors', r.httpErrors?.length && 'httpErrors'].filter(Boolean);
+const findings = (r) => [r.pageErrors?.length && 'pageErrors', r.a11y?.length && 'a11y', r.overflowPx && 'overflow', r.layout?.length && 'layout', r.consoleErrors?.length && 'consoleErrors', r.httpErrors?.length && 'httpErrors'].filter(Boolean);
 const more = (n) => (n ? '\\n(+' + n + ' more)' : '');
 // Capture notes: compared only up to the size cap, or pseudo-classes not forced everywhere.
 const noted = (r) => findings(r).length > 0 || !!r.capped || !!r.unreadableStylesheets?.length;
@@ -114,6 +114,10 @@ function card(r) {
   if (r.blocked?.length) c.append(el('div', { class: 'err', text: 'blocked requests to: ' + r.blocked.join(', ') }));
   if (r.unreadableStylesheets?.length) c.append(el('div', { class: 'err', text: 'pseudo-classes not forced in unreadable stylesheets: ' + r.unreadableStylesheets.join(', ') }));
   if (r.overflowPx) c.append(el('div', { class: 'err', text: 'overflow: the page reaches ' + r.overflowPx + 'px past the right edge of the viewport' }));
+  if (r.layout?.length) {
+    const line = (p) => p.kind + ': ' + p.selector + (p.other ? ' and ' + p.other : '') + ' - ' + p.detail + (p.count > 1 ? ' (x' + p.count + ')' : '');
+    c.append(el('div', { class: 'err', text: 'layout problems:\n' + r.layout.map(line).join('\n') + more(r.layoutDropped) }));
+  }
   if (r.a11y?.length) {
     const list = el('ul', { class: 'err', style: 'margin:0;padding:8px 12px 8px 28px' }, r.a11y.map((v) => el('li', {}, [
       el('a', { href: v.helpUrl, target: '_blank', rel: 'noreferrer', text: v.id }),

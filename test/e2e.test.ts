@@ -107,6 +107,17 @@ button { border: 0; width: 60px; height: 30px; margin: 0; display: block; }
       '/cards': () => `<!doctype html><html lang="en"><body style="margin:0">
 <div class="card"><button>Ok</button></div>
 <div class="card"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></div></body></html>`,
+      '/layout': () => `<!doctype html><html lang="en"><body style="margin:0;font:14px sans-serif">
+<div id="bad" style="display:flex"><span class="price" style="width:100px;height:20px;background:#eee">1.00</span><span class="change" style="width:100px;height:20px;margin-left:-30px;background:#ddd">+2%</span></div>
+<div class="name" style="width:80px;height:20px;overflow:hidden;white-space:nowrap">A very long instrument name that does not fit</div>
+<div class="cut" style="width:80px;height:20px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">A very long instrument name that does not fit</div>
+<button class="tiny" style="width:16px;height:16px;padding:0">x</button><button class="fine" style="width:40px;height:30px">ok</button><button disabled style="width:10px;height:10px;padding:0">d</button>
+<p style="width:300px">See the <a href="#x">docs</a> for details.</p>
+<div style="position:relative;width:100px;height:20px"><i style="position:absolute;right:-5px;top:-5px;width:12px;height:12px;background:red"></i></div>
+<div class="collapsed" style="height:0;overflow:hidden"><div style="height:50px">hidden on purpose</div></div>
+<div class="skip" style="width:80px;height:20px;overflow:hidden;white-space:nowrap">Clipped but ignored text content</div>
+<div data-pixelgate-hide style="width:50px;height:10px;overflow:hidden;white-space:nowrap">hidden from every check</div>
+</body></html>`,
       '/wide': () => `<!doctype html><body style="margin:0"><div style="width:900px;height:10px;background:#000"></div></body>`,
       '/boom': () => `<!doctype html><body style="margin:0"><script>throw new Error('boom')</script></body>`,
       '/noisy': () => `<!doctype html><body style="margin:0"><img src="/missing.png"><img src="/missing.png">
@@ -375,6 +386,36 @@ describe('checks without a baseline: a11y, overflow, page errors', () => {
     assert.equal(wide.summary.overflow, 1);
     const fits = await run(at('.pg-fits', '/dark', { checks: { overflow: true } }));
     assert.equal(fits.results[0]!.overflowPx, undefined);
+  });
+
+  it('layout: overlap, clipped and target are found from the boxes; deliberate cuts, absolute badges and inline links are not', async () => {
+    const r = (await run(at('.pg-layout', '/layout', { checks: { layout: { ignore: ['.skip'] } }, failOn: ['changed', 'error', 'layout'] }))).results[0]!;
+    const found = (r.layout ?? []).map((p) => `${p.kind}:${p.selector.split(' > ').pop()}`).sort();
+    assert.deepEqual(found, ['clipped:div.name', 'overlap:span.price', 'target:button.tiny'], JSON.stringify(r.layout));
+    const overlap = r.layout!.find((p) => p.kind === 'overlap')!;
+    assert.match(overlap.other!, /span\.change$/);
+    assert.equal(overlap.detail, 'overlap 30x20px');
+    assert.equal(r.layout!.find((p) => p.kind === 'target')!.detail, '16x16px, under 24px');
+    assert.match(r.layout!.find((p) => p.kind === 'clipped')!.detail, /wide in a 80px box/);
+  });
+
+  it('layout: gates only through failOn, counts in the summary, and `ignore` / the hide attribute leave elements out', async () => {
+    const plain = await run(at('.pg-layout-plain', '/layout', { checks: { layout: true } }));
+    const names = (plain.results[0]!.layout ?? []).map((p) => p.selector.split(' > ').pop());
+    assert.ok(names.includes('div.skip'), 'not ignored here');
+    assert.ok(!names.some((n) => /pixelgate/.test(n ?? '')), 'the hide attribute keeps an element out');
+    assert.equal(plain.summary.layout, 1);
+    assert.equal(plain.failed, false, 'default failOn: reported only');
+    const gated = await run(at('.pg-layout-gate', '/layout', { checks: { layout: true }, failOn: ['changed', 'error', 'layout'] }));
+    assert.equal(gated.failed, true);
+  });
+
+  it('layout: measures the element the screenshot captured, and a clean page has nothing', async () => {
+    const scoped = (await run(at('.pg-layout-scope', '/layout', { checks: { layout: true } }, { selector: '#bad' }))).results[0]!;
+    assert.deepEqual(scoped.layout?.map((p) => p.kind), ['overlap'], JSON.stringify(scoped.layout));
+    const clean = await run(at('.pg-layout-clean', '/dark', { checks: { layout: true } }));
+    assert.equal(clean.results[0]!.layout, undefined);
+    assert.equal(clean.summary.layout, 0);
   });
 
   it('page errors: counted always, failing only when failOn lists them', async () => {
