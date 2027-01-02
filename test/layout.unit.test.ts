@@ -47,7 +47,15 @@ describe('layout: overlap', () => {
     const b = box({ selector: 'span.change', x: 80, y: 5, w: 100, h: 20 });
     const { problems } = findLayoutProblems([a, b], ALL);
     assert.equal(problems.length, 1);
-    assert.deepEqual(problems[0], { kind: 'overlap', selector: 'span.price', other: 'span.change', detail: 'overlap 20x15px' });
+    assert.deepEqual(problems[0], {
+      kind: 'overlap',
+      selector: 'span.price',
+      other: 'span.change',
+      detail: 'overlap 20x15px',
+      expected: 'No normal-flow sibling overlap between span.price and span.change',
+      actual: 'overlap 20x15px',
+      fix: 'Adjust gap, margins, or wrapping on the parent container so normal-flow siblings do not collide',
+    });
   });
 
   it('one box inside the other is stacking, not a collision; so are identical boxes', () => {
@@ -102,7 +110,14 @@ describe('layout: clipped', () => {
   it('overflow hidden with more content than box and no ellipsis is cut off', () => {
     const n = box({ selector: 'div.name', clipX: true, clipY: true, w: 100, h: 20, clientW: 100, scrollW: 160 });
     const { problems } = findLayoutProblems([n], ALL);
-    assert.deepEqual(problems, [{ kind: 'clipped', selector: 'div.name', detail: 'cut off: 160px wide in a 100px box' }]);
+    assert.deepEqual(problems, [{
+      kind: 'clipped',
+      selector: 'div.name',
+      detail: 'cut off: 160px wide in a 100px box',
+      expected: 'Content fits inside div.name without unintentional clipping',
+      actual: 'cut off: 160px wide in a 100px box',
+      fix: 'Allow wrapping (min-width: 0; overflow-wrap: anywhere), expand the box, or opt into intentional text-overflow: ellipsis / -webkit-line-clamp',
+    }]);
   });
 
   it('reports height too, and both together', () => {
@@ -125,7 +140,14 @@ describe('layout: clipped', () => {
       [box({ selector: 'div.wrap', clipX: true, clipY: true, ellipsis: true, clientW: 100, scrollW: 100, clientH: 20, scrollH: 60 })],
       ALL,
     ).problems;
-    assert.deepEqual(ellipsisButVertClip, [{ kind: 'clipped', selector: 'div.wrap', detail: 'cut off: 60px tall in a 20px box' }]);
+    assert.deepEqual(ellipsisButVertClip, [{
+      kind: 'clipped',
+      selector: 'div.wrap',
+      detail: 'cut off: 60px tall in a 20px box',
+      expected: 'Content fits inside div.wrap without unintentional clipping',
+      actual: 'cut off: 60px tall in a 20px box',
+      fix: 'Allow wrapping (min-width: 0; overflow-wrap: anywhere), expand the box, or opt into intentional text-overflow: ellipsis / -webkit-line-clamp',
+    }]);
     assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, lineClamp: true, clientH: 40, scrollH: 120 })], ALL).problems, []);
     assert.deepEqual(findLayoutProblems([box({ clipX: false, clipY: false, clientW: 100, scrollW: 160 })], ALL).problems, []);
     assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, clientW: 100, scrollW: 100.5 })], ALL).problems, []);
@@ -166,7 +188,15 @@ describe('layout: findings are merged and capped', () => {
     const rows = Array.from({ length: 40 }, (_, i) => box({ selector: 'li.row > button', interactive: true, w: 16, h: 16, y: i * 30 }));
     const { problems, dropped } = findLayoutProblems(rows, ALL);
     assert.equal(dropped, 0);
-    assert.deepEqual(problems, [{ kind: 'target', selector: 'li.row > button', detail: '16x16px, under 24px', count: 40 }]);
+    assert.deepEqual(problems, [{
+      kind: 'target',
+      selector: 'li.row > button',
+      detail: '16x16px, under 24px',
+      expected: 'Interactive control >= 24x24px',
+      actual: '16x16px, under 24px',
+      fix: 'Increase min-width/min-height or padding on li.row > button to at least 24x24px',
+      count: 40,
+    }]);
   });
 
   it('past the cap the rest is only counted', () => {
