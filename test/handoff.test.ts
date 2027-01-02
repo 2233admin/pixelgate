@@ -130,4 +130,27 @@ describe('expected/actual/fix diagnostics and summary --handoff', () => {
     expect(words).toBeLessThanOrEqual(210); // allows small buffer for final omission line
     expect(stdout).toContain('more finding(s)');
   });
+
+  it('enforces tight maxWords=120 budgets using compact header/footer chrome', () => {
+    const res: SnapshotResult = {
+      name: 'checkout',
+      target: 'desktop',
+      status: 'unchanged',
+      stress: {
+        preset: 'worst-case',
+        mutatedNodes: 4,
+        overflowPx: 140,
+        expected: 'No new overflow or layout breakage under worst-case stress',
+        actual: 'worst-case stress (4 nodes): +140px overflow',
+        fix: 'Add min-width: 0 and overflow-wrap: anywhere to text containers',
+      },
+    };
+    const report = buildReport([res], ['stress']);
+    const out = renderHandoff(report, { maxWords: 120 });
+    const wc = out.trim().split(/\s+/).filter(Boolean).length;
+    expect(wc).toBeLessThanOrEqual(120);
+    expect(out).toContain('Expected:');
+    expect(out).toContain('Actual:');
+    expect(out).toContain('Fix:');
+  });
 });
