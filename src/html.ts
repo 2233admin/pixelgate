@@ -55,7 +55,7 @@ input[type=range] { width:100%; }
 const report = JSON.parse(document.getElementById('data').textContent);
 const STATUSES = ['changed', 'error', 'removed', 'added', 'updated', 'unchanged'];
 const s = report.summary;
-const findings = (r) => [r.pageErrors?.length && 'pageErrors', r.a11y?.length && 'a11y', r.overflowPx && 'overflow', r.layout?.length && 'layout', r.cls?.exceeded && 'cls', r.consoleErrors?.length && 'consoleErrors', r.httpErrors?.length && 'httpErrors'].filter(Boolean);
+const findings = (r) => [r.pageErrors?.length && 'pageErrors', r.a11y?.length && 'a11y', r.overflowPx && 'overflow', r.layout?.length && 'layout', r.cls?.exceeded && 'cls', r.stress && 'stress', r.consoleErrors?.length && 'consoleErrors', r.httpErrors?.length && 'httpErrors'].filter(Boolean);
 const more = (n) => (n ? '\\n(+' + n + ' more)' : '');
 // Capture notes: compared only up to the size cap, or pseudo-classes not forced everywhere.
 const noted = (r) => findings(r).length > 0 || !!r.capped || !!r.unreadableStylesheets?.length || !!r.cls?.unsupported;
@@ -127,6 +127,9 @@ function card(r) {
       const shiftLine = (e) => 'shift ' + e.value.toFixed(4) + ' at ' + e.startTimeMs + 'ms' + (e.sources?.length ? ' - ' + e.sources.map((s) => s.selector + ' (dx=' + s.deltaX + ', dy=' + s.deltaY + ')').join(', ') : '');
       c.append(el('div', { class: 'err', text: 'layout shift (CLS): ' + r.cls.actual + '\\nexpected: ' + r.cls.expected + '\\nfix: ' + r.cls.fix + (r.cls.entries?.length ? '\\n' + r.cls.entries.map(shiftLine).join('\\n') : '') + more(r.cls.dropped) }));
     }
+  }
+  if (r.stress) {
+    c.append(el('div', { class: 'err', text: 'stress (' + r.stress.preset + '): ' + r.stress.actual + '\\nexpected: ' + r.stress.expected + '\\nfix: ' + r.stress.fix }));
   }
   if (r.a11y?.length) {
     const list = el('ul', { class: 'err', style: 'margin:0;padding:8px 12px 8px 28px' }, r.a11y.map((v) => el('li', {}, [

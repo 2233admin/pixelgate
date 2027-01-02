@@ -7,6 +7,7 @@ import type { A11yViolation, HttpError } from './report.js';
 import { safeName } from './names.js';
 import { collectCls, installClsObserver, type ClsFinding } from './cls.js';
 import { collectLayout, findLayoutProblems, type LayoutProblem } from './layout.js';
+import { runStressCheck, type StressFinding } from './stress.js';
 import { matchesAny } from './storybook.js';
 
 export { safeName };
@@ -105,6 +106,8 @@ export interface CaptureResult {
   layoutDropped?: number;
   /** Cumulative Layout Shift finding (`checks.cls`), when exceeded or unsupported. */
   cls?: ClsFinding;
+  /** Worst-case content stress finding (`checks.stress`), when new overflow/layout issues appear. */
+  stress?: StressFinding;
   /** Normalised ARIA snapshot, when `ariaSnapshot` is on for this snapshot. */
   aria?: string;
   /** Full size of a screenshot that `maxHeight`/`maxWidth` cut off. */
@@ -725,6 +728,17 @@ export async function shoot(
     if (v.length) r.a11y = v;
   }
   if (snap.ariaSnapshot ?? target.ariaSnapshot) r.aria = await captureAria(page, snap, cfg, target);
+  // Stress runs last (after screenshot, standard checks, and ARIA) and restores DOM text in finally.
+  if (target.checks.stress) {
+    const stress = await runStressCheck(
+      page,
+      rootOf(page, snap),
+      target.checks.stress,
+      { overflowPx: r.overflowPx, layout: r.layout, layoutOpts: target.checks.layout },
+      cfg.timeoutMs,
+    );
+    if (stress) r.stress = stress;
+  }
 }
 
 export async function captureAll(cfg: ResolvedConfig, snaps: PageSnap[], matcher: Matcher, hooks: CaptureHooks): Promise<void> {

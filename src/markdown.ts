@@ -89,6 +89,7 @@ const CHECK_LABEL: Record<CheckName, string> = {
   overflow: 'overflowing the viewport',
   layout: 'with layout problems',
   cls: 'with layout shifts (CLS)',
+  stress: 'failing worst-case content stress',
   consoleErrors: 'with console errors',
   httpErrors: 'with failed requests',
 };
@@ -120,6 +121,7 @@ function checkDetail(r: SnapshotResult, c: CheckName): string {
     return firstOf(`${p.kind}: ${p.selector}${p.other ? ` and ${p.other}` : ''}, ${p.detail}`, r.layout!.length + (r.layoutDropped ?? 0));
   }
   if (c === 'cls') return r.cls!.actual;
+  if (c === 'stress') return `[${r.stress!.preset}] ${r.stress!.actual}`;
   if (c === 'pageErrors') return firstOf(r.pageErrors![0]!, r.pageErrors!.length);
   if (c === 'consoleErrors') return firstOf(r.consoleErrors![0]!, r.consoleErrors!.length + (r.consoleErrorsDropped ?? 0));
   if (c === 'httpErrors') {

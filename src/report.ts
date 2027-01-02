@@ -5,6 +5,7 @@ import type { CheckName, FailOn, Impact, Status } from './config.js';
 import { renderHtml } from './html.js';
 import type { ClsFinding } from './cls.js';
 import type { LayoutProblem } from './layout.js';
+import type { StressFinding } from './stress.js';
 import { safeName } from './names.js';
 import { matchesAny } from './storybook.js';
 
@@ -92,6 +93,8 @@ export interface SnapshotResult {
   layoutDropped?: number;
   /** Cumulative Layout Shift finding (`checks.cls`), when exceeded or unsupported. */
   cls?: ClsFinding;
+  /** Worst-case content stress finding (`checks.stress`), when new overflow/layout issues appear. */
+  stress?: StressFinding;
   /**
    * The ARIA snapshot (`ariaSnapshot`). Its status is folded into `status` (the more serious
    * of the two), so a row can be `changed` with identical pixels: then `current` is unset.
@@ -138,6 +141,7 @@ export function checkFindings(r: SnapshotResult): CheckName[] {
   if (r.overflowPx) found.push('overflow');
   if (r.layout?.length) found.push('layout');
   if (r.cls?.exceeded) found.push('cls');
+  if (r.stress) found.push('stress');
   if (r.consoleErrors?.length) found.push('consoleErrors');
   if (r.httpErrors?.length) found.push('httpErrors');
   return found;
@@ -157,6 +161,7 @@ export function summarize(results: SnapshotResult[], failOn: FailOn[]): Pick<Rep
     overflow: 0,
     layout: 0,
     cls: 0,
+    stress: 0,
     consoleErrors: 0,
     httpErrors: 0,
   };

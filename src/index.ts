@@ -73,6 +73,16 @@ export {
   type LayoutProblem,
   type ResolvedLayoutOptions,
 } from './layout.js';
+export {
+  runStressCheck,
+  evaluateStressDiff,
+  stressTransformText,
+  STRESS_PRESETS,
+  type StressPreset,
+  type StressOptions,
+  type ResolvedStressOptions,
+  type StressFinding,
+} from './stress.js';
 export { safeName, resolveUrl } from './names.js';
 export { storiesFromIndex, fetchStorybookPages } from './storybook.js';
 export { startVite, type RunningServer } from './vite.js';
