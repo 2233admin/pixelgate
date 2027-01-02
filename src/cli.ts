@@ -125,6 +125,8 @@ async function main(argv: string[]): Promise<number> {
           r.a11y?.length && `a11y ${r.a11y.map((v) => v.id).join(',')}`,
           r.overflowPx && `overflow ${r.overflowPx}px`,
           r.layout?.length && `layout ${r.layout.length + (r.layoutDropped ?? 0)}`,
+          r.cls?.exceeded && `cls ${r.cls.score.toFixed(3)}`,
+          r.cls?.unsupported && 'cls unsupported',
           r.consoleErrors?.length && `console errors ${r.consoleErrors.length + (r.consoleErrorsDropped ?? 0)}`,
           r.httpErrors?.length && `failed requests ${r.httpErrors.length + (r.httpErrorsDropped ?? 0)}`,
           r.aria && r.aria.status !== 'unchanged' && `aria ${r.aria.status}`,

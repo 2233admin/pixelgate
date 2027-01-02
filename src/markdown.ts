@@ -88,6 +88,7 @@ const CHECK_LABEL: Record<CheckName, string> = {
   a11y: 'with accessibility violations',
   overflow: 'overflowing the viewport',
   layout: 'with layout problems',
+  cls: 'with layout shifts (CLS)',
   consoleErrors: 'with console errors',
   httpErrors: 'with failed requests',
 };
@@ -118,6 +119,7 @@ function checkDetail(r: SnapshotResult, c: CheckName): string {
     const p = r.layout![0]!;
     return firstOf(`${p.kind}: ${p.selector}${p.other ? ` and ${p.other}` : ''}, ${p.detail}`, r.layout!.length + (r.layoutDropped ?? 0));
   }
+  if (c === 'cls') return r.cls!.actual;
   if (c === 'pageErrors') return firstOf(r.pageErrors![0]!, r.pageErrors!.length);
   if (c === 'consoleErrors') return firstOf(r.consoleErrors![0]!, r.consoleErrors!.length + (r.consoleErrorsDropped ?? 0));
   if (c === 'httpErrors') {
@@ -181,6 +183,9 @@ function notesTable(report: Report, maxRows: number): string[] {
     }
     if (r.unreadableStylesheets?.length) {
       rows.push(`| pseudo-classes not forced | ${code(r.name)} | ${code(r.target)} | unreadable: ${r.unreadableStylesheets.map(code).join(', ')} |`);
+    }
+    if (r.cls?.unsupported) {
+      rows.push(`| CLS unsupported | ${code(r.name)} | ${code(r.target)} | ${cell(r.cls.actual)} |`);
     }
   }
   if (!rows.length) return [];

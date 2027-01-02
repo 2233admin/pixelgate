@@ -5,6 +5,7 @@ import { pngCodec, type Codec, type Matcher } from './compare.js';
 import { HIDE_ATTR, IMPACTS, type A11yOptions, type PageSnap, type ResolvedChecks, type ResolvedConfig, type ResolvedTarget } from './config.js';
 import type { A11yViolation, HttpError } from './report.js';
 import { safeName } from './names.js';
+import { collectCls, installClsObserver, type ClsFinding } from './cls.js';
 import { collectLayout, findLayoutProblems, type LayoutProblem } from './layout.js';
 import { matchesAny } from './storybook.js';
 
@@ -102,6 +103,8 @@ export interface CaptureResult {
   layout?: LayoutProblem[];
   /** Findings past the cap. */
   layoutDropped?: number;
+  /** Cumulative Layout Shift finding (`checks.cls`), when exceeded or unsupported. */
+  cls?: ClsFinding;
   /** Normalised ARIA snapshot, when `ariaSnapshot` is on for this snapshot. */
   aria?: string;
   /** Full size of a screenshot that `maxHeight`/`maxWidth` cut off. */
@@ -713,6 +716,10 @@ export async function shoot(
     if (problems.length) r.layout = problems;
     if (dropped) r.layoutDropped = dropped;
   }
+  if (target.checks.cls) {
+    const cls = await collectCls(page, target.checks.cls);
+    if (cls) r.cls = cls;
+  }
   if (target.checks.a11y) {
     const v = await runAxe(page, rootOf(page, snap), target.checks.a11y);
     if (v.length) r.a11y = v;
@@ -728,6 +735,7 @@ export async function captureAll(cfg: ResolvedConfig, snaps: PageSnap[], matcher
       await pool(snaps, cfg.concurrency, async (snap) => {
         const reference = await hooks.reference(target.dir, snap.name);
         let context: BrowserContext | undefined;
+        let clsHandle: { cleanup: () => Promise<void> } | undefined;
         let hosts = new Set<string>();
         let r: CaptureResult = { target: target.dir, name: snap.name, reference, pageErrors: [] };
         try {
@@ -736,6 +744,7 @@ export async function captureAll(cfg: ResolvedConfig, snaps: PageSnap[], matcher
           context = created.context;
           hosts = created.hosts;
           const page = await context.newPage();
+          clsHandle = target.checks.cls ? await installClsObserver(page, target.browser, target.checks.cls) : undefined;
           const log = watchPage(page, target.checks, hosts);
           r = { target: target.dir, name: snap.name, reference, ...log };
           // WebSockets bypass `context.route`; give them the same allowlist.
@@ -760,10 +769,12 @@ export async function captureAll(cfg: ResolvedConfig, snaps: PageSnap[], matcher
             await shoot(page, snap, cfg, target, matcher, r);
           } finally {
             await cleanup();
+            await clsHandle?.cleanup();
           }
         } catch (e) {
           r.error = e instanceof Error ? (e.message.split('\n')[0] ?? e.message) : String(e);
         } finally {
+          await clsHandle?.cleanup().catch(() => {});
           if (hosts.size) r.blocked = [...hosts].sort();
           await context?.close().catch(() => {});
         }

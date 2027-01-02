@@ -6,13 +6,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { devices, type Page } from 'playwright';
 import { CODECS, COMPARATORS, type Codec, type Comparator } from './compare.js';
+import { CLS_THROTTLES, DEFAULT_CLS_MAX_ENTRIES, DEFAULT_MAX_CLS, type ClsOptions, type ClsThrottle, type ResolvedClsOptions } from './cls.js';
 import { DEFAULT_MIN_TARGET, type LayoutOptions, type ResolvedLayoutOptions } from './layout.js';
 import { safeName } from './names.js';
 
 export type BrowserName = 'chromium' | 'firefox' | 'webkit';
 export type Status = 'unchanged' | 'changed' | 'added' | 'updated' | 'removed' | 'error';
 /** Findings that need no baseline. Counted in the summary; failing only when listed in `failOn`. */
-export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'layout' | 'consoleErrors' | 'httpErrors';
+export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'layout' | 'cls' | 'consoleErrors' | 'httpErrors';
 /** What `failOn` can list: snapshot statuses and check findings. */
 export type FailOn = Status | CheckName;
 export type Impact = 'minor' | 'moderate' | 'serious' | 'critical';
@@ -43,6 +44,8 @@ export interface Checks {
    * partly cover each other, boxes that cut content off, controls under 24px (see `LayoutOptions`).
    */
   layout?: boolean | LayoutOptions;
+  /** Cumulative Layout Shift (CLS) check across load and `beforeCapture` (Chromium). */
+  cls?: boolean | ClsOptions;
   /** Console messages of level error while the page rendered. */
   consoleErrors?: boolean | LogCheckOptions;
   /** Responses with status 400 or more, and failed requests, while the page rendered. */
@@ -53,12 +56,13 @@ export interface ResolvedChecks {
   a11y?: Required<A11yOptions>;
   overflow: boolean;
   layout?: ResolvedLayoutOptions;
+  cls?: ResolvedClsOptions;
   consoleErrors?: Required<LogCheckOptions>;
   httpErrors?: Required<LogCheckOptions>;
 }
 
 export const STATUSES: Status[] = ['unchanged', 'changed', 'added', 'updated', 'removed', 'error'];
-export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'layout', 'consoleErrors', 'httpErrors'];
+export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'layout', 'cls', 'consoleErrors', 'httpErrors'];
 export const IMPACTS: Impact[] = ['minor', 'moderate', 'serious', 'critical'];
 const DEFAULT_A11Y_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
@@ -419,6 +423,29 @@ export function resolveChecks(where: string, global: Checks | undefined, own: Ch
       throw new Error(`${where}: \`checks.layout.ignore\` must be a list of non-empty CSS selectors`);
     }
     out.layout = { overlap: o.overlap ?? true, clipped: o.clipped ?? true, minTarget, ignore };
+  }
+  if (merged.cls) {
+    if (merged.cls !== true && (typeof merged.cls !== 'object' || Array.isArray(merged.cls))) {
+      throw new Error(`${where}: \`checks.cls\` must be a boolean or an options object`);
+    }
+    const o = merged.cls === true ? {} : merged.cls;
+    const maxScore = o.maxScore ?? DEFAULT_MAX_CLS;
+    if (typeof maxScore !== 'number' || !Number.isFinite(maxScore) || maxScore < 0) {
+      throw new Error(`${where}: \`checks.cls.maxScore\` must be a finite non-negative number`);
+    }
+    const throttle: ClsThrottle = o.throttle ?? false;
+    if (throttle !== false && !CLS_THROTTLES.includes(throttle)) {
+      throw new Error(`${where}: \`checks.cls.throttle\` must be false or one of ${CLS_THROTTLES.join(', ')}`);
+    }
+    const disableCache = o.disableCache ?? false;
+    if (typeof disableCache !== 'boolean') {
+      throw new Error(`${where}: \`checks.cls.disableCache\` must be a boolean`);
+    }
+    const maxEntries = o.maxEntries ?? DEFAULT_CLS_MAX_ENTRIES;
+    if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+      throw new Error(`${where}: \`checks.cls.maxEntries\` must be a positive integer`);
+    }
+    out.cls = { maxScore, throttle, disableCache, maxEntries };
   }
   for (const c of ['consoleErrors', 'httpErrors'] as const) {
     if (!merged[c]) continue;

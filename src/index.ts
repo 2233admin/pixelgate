@@ -44,6 +44,24 @@ export {
   type AriaOutcome,
 } from './aria.js';
 export {
+  computeSessionWindowCls,
+  evaluateCls,
+  installClsObserver,
+  collectCls,
+  DEFAULT_MAX_CLS,
+  DEFAULT_CLS_MAX_ENTRIES,
+  CLS_THROTTLES,
+  type ClsOptions,
+  type ClsThrottle,
+  type ResolvedClsOptions,
+  type ClsRect,
+  type ClsSource,
+  type ClsEntry,
+  type RawClsEntry,
+  type RawClsMeasurement,
+  type ClsFinding,
+} from './cls.js';
+export {
   collectLayout,
   findLayoutProblems,
   measureLayout,
