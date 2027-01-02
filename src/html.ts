@@ -116,7 +116,7 @@ function card(r) {
   if (r.overflowPx) c.append(el('div', { class: 'err', text: 'overflow: the page reaches ' + r.overflowPx + 'px past the right edge of the viewport' }));
   if (r.layout?.length) {
     const line = (p) => p.kind + ': ' + p.selector + (p.other ? ' and ' + p.other : '') + ' - ' + p.detail + (p.count > 1 ? ' (x' + p.count + ')' : '');
-    c.append(el('div', { class: 'err', text: 'layout problems:\n' + r.layout.map(line).join('\n') + more(r.layoutDropped) }));
+    c.append(el('div', { class: 'err', text: 'layout problems:\\n' + r.layout.map(line).join('\\n') + more(r.layoutDropped) }));
   }
   if (r.a11y?.length) {
     const list = el('ul', { class: 'err', style: 'margin:0;padding:8px 12px 8px 28px' }, r.a11y.map((v) => el('li', {}, [

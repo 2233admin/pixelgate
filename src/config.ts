@@ -386,14 +386,23 @@ export function resolveChecks(where: string, global: Checks | undefined, own: Ch
     out.a11y = { tags: o.tags ?? DEFAULT_A11Y_TAGS, disableRules: o.disableRules ?? [], minImpact };
   }
   if (merged.layout) {
+    if (merged.layout !== true && (typeof merged.layout !== 'object' || Array.isArray(merged.layout))) {
+      throw new Error(`${where}: \`checks.layout\` must be a boolean or an options object`);
+    }
     const o = merged.layout === true ? {} : merged.layout;
+    if (o.overlap !== undefined && typeof o.overlap !== 'boolean') {
+      throw new Error(`${where}: \`checks.layout.overlap\` must be a boolean`);
+    }
+    if (o.clipped !== undefined && typeof o.clipped !== 'boolean') {
+      throw new Error(`${where}: \`checks.layout.clipped\` must be a boolean`);
+    }
     const minTarget = o.minTarget ?? DEFAULT_MIN_TARGET;
-    if (minTarget !== false && (typeof minTarget !== 'number' || !(minTarget >= 0))) {
-      throw new Error(`${where}: \`checks.layout.minTarget\` must be a number of pixels, or false`);
+    if (minTarget !== false && (typeof minTarget !== 'number' || !Number.isFinite(minTarget) || minTarget < 0)) {
+      throw new Error(`${where}: \`checks.layout.minTarget\` must be a finite non-negative number of pixels, or false`);
     }
     const ignore = o.ignore ?? [];
-    if (!Array.isArray(ignore) || ignore.some((x) => typeof x !== 'string')) {
-      throw new Error(`${where}: \`checks.layout.ignore\` must be a list of CSS selectors`);
+    if (!Array.isArray(ignore) || ignore.some((x) => typeof x !== 'string' || !x.trim())) {
+      throw new Error(`${where}: \`checks.layout.ignore\` must be a list of non-empty CSS selectors`);
     }
     out.layout = { overlap: o.overlap ?? true, clipped: o.clipped ?? true, minTarget, ignore };
   }

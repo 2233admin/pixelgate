@@ -52,7 +52,7 @@ export interface LayoutProblem {
 /** One element as the browser measured it. Positions are CSS px in the viewport's frame. */
 export interface LayoutNode {
   id: number;
-  /** Id of the nearest measured ancestor, `null` for the root's children. */
+  /** Id of the nearest measured ancestor, `null` for the root's children (or scoped root). */
   parent: number | null;
   selector: string;
   x: number;
@@ -61,14 +61,18 @@ export interface LayoutNode {
   h: number;
   /** In normal flow: not `absolute`, `fixed` or `sticky`. */
   flow: boolean;
-  /** `overflow` is `hidden` or `clip` on either axis. */
-  clip: boolean;
+  /** `overflow-x` is `hidden` or `clip`. */
+  clipX: boolean;
+  /** `overflow-y` is `hidden` or `clip`. */
+  clipY: boolean;
   scrollW: number;
   clientW: number;
   scrollH: number;
   clientH: number;
-  /** `text-overflow: ellipsis` or a line clamp: cutting off is the point. */
+  /** `text-overflow: ellipsis`: deliberate horizontal cut. */
   ellipsis: boolean;
+  /** `-webkit-line-clamp`: deliberate multi-line cut. */
+  lineClamp: boolean;
   /** A control a person has to hit: enabled button, link, input, select, textarea, `[role=button]`. */
   interactive: boolean;
   /** A link inside running text, which WCAG 2.5.8 exempts. */
@@ -131,9 +135,9 @@ export function findLayoutProblems(nodes: LayoutNode[], opts: ResolvedLayoutOpti
   }
   for (const n of nodes) {
     if (n.w <= 0 || n.h <= 0) continue;
-    if (opts.clipped && n.clip && !n.ellipsis) {
-      const x = n.scrollW - n.clientW > TOLERANCE;
-      const y = n.scrollH - n.clientH > TOLERANCE;
+    if (opts.clipped) {
+      const x = n.clipX && !n.ellipsis && !n.lineClamp && n.clientW > 0 && n.scrollW - n.clientW > TOLERANCE;
+      const y = n.clipY && !n.lineClamp && n.clientH > 0 && n.scrollH - n.clientH > TOLERANCE;
       if (x || y) {
         const parts = [x && `${fmt(n.scrollW)}px wide in a ${fmt(n.clientW)}px box`, y && `${fmt(n.scrollH)}px tall in a ${fmt(n.clientH)}px box`];
         found.push({ kind: 'clipped', selector: n.selector, detail: `cut off: ${parts.filter(Boolean).join(', ')}` });
@@ -167,6 +171,16 @@ export interface MeasureArgs {
 
 /** Runs in the page, so it uses nothing from this module: everything it needs comes in `a`. */
 export function measureLayout(top: Element, a: MeasureArgs): LayoutNode[] {
+  const ignoreSelectors = a.ignore.map((s) => s.trim()).filter(Boolean);
+  for (const sel of ignoreSelectors) {
+    try {
+      top.matches(sel);
+    } catch {
+      throw new Error(`checks.layout.ignore: invalid CSS selector "${sel}"`);
+    }
+  }
+  const ignoreSel = ignoreSelectors.join(',');
+
   const nodes: LayoutNode[] = [];
   const label = (el: Element): string => {
     const one = (e: Element): string => {
@@ -182,26 +196,48 @@ export function measureLayout(top: Element, a: MeasureArgs): LayoutNode[] {
     return text.length > 140 ? '…' + text.slice(-139) : text;
   };
   const skipSubtree = new Set(['svg', 'canvas', 'video', 'iframe', 'script', 'style', 'noscript', 'template']);
-  const ignoreSel = a.ignore.join(',');
+  const isRootDoc = top === document.body || top === document.documentElement;
   const walk = (el: Element, parent: number | null): void => {
     if (nodes.length >= a.max) return;
     if (el.hasAttribute(a.hide) || (ignoreSel && el.matches(ignoreSel))) return;
     const tag = el.tagName.toLowerCase();
     const cs = getComputedStyle(el);
-    if (cs.display === 'none') return;
-    let id = parent;
+    if (cs.display === 'none' || Number(cs.opacity) === 0) return;
+    const clipX = cs.overflowX === 'hidden' || cs.overflowX === 'clip';
+    const clipY = cs.overflowY === 'hidden' || cs.overflowY === 'clip';
     const r = el.getBoundingClientRect();
-    const shown = cs.visibility === 'visible' && cs.opacity !== '0' && r.width > 0 && r.height > 0;
-    if (shown && el !== top) {
+    // Collapsed overflow-clipped boxes and sr-only/visually-hidden clips hide their entire subtree.
+    if (
+      (cs.display !== 'contents' && ((clipX && r.width <= 0) || (clipY && r.height <= 0))) ||
+      cs.clip === 'rect(0px, 0px, 0px, 0px)' ||
+      cs.clipPath === 'inset(50%)'
+    ) {
+      return;
+    }
+    let id = parent;
+    const shown = cs.visibility === 'visible' && r.width > 0 && r.height > 0;
+    if (shown && (el !== top || !isRootDoc)) {
       const pos = cs.position;
       const clamp = (cs as CSSStyleDeclaration & { webkitLineClamp?: string }).webkitLineClamp;
+      const lineClamp = !!clamp && clamp !== 'none' && clamp !== '0';
       const he = el as HTMLElement;
       const type = (el.getAttribute('type') ?? '').toLowerCase();
       const control =
-        (tag === 'button' || tag === 'select' || tag === 'textarea' || (tag === 'a' && el.hasAttribute('href')) ||
-          (tag === 'input' && type !== 'hidden') || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'link') &&
-        !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true';
-      const inlineLink = tag === 'a' && cs.display === 'inline' && !!el.parentElement && getComputedStyle(el.parentElement).display !== 'flex';
+        (tag === 'button' ||
+          tag === 'select' ||
+          tag === 'textarea' ||
+          (tag === 'a' && el.hasAttribute('href')) ||
+          (tag === 'input' && type !== 'hidden') ||
+          el.getAttribute('role') === 'button' ||
+          el.getAttribute('role') === 'link') &&
+        !el.matches(':disabled') &&
+        el.getAttribute('aria-disabled') !== 'true';
+      const parentDisplay = el.parentElement ? getComputedStyle(el.parentElement).display : '';
+      const inlineLink =
+        tag === 'a' &&
+        cs.display === 'inline' &&
+        !!el.parentElement &&
+        !['flex', 'inline-flex', 'grid', 'inline-grid'].includes(parentDisplay);
       id = nodes.length;
       nodes.push({
         id,
@@ -211,13 +247,15 @@ export function measureLayout(top: Element, a: MeasureArgs): LayoutNode[] {
         y: r.top,
         w: r.width,
         h: r.height,
-        flow: pos === 'static' || pos === 'relative',
-        clip: ['hidden', 'clip'].includes(cs.overflowX) || ['hidden', 'clip'].includes(cs.overflowY),
-        scrollW: he.scrollWidth,
-        clientW: he.clientWidth,
-        scrollH: he.scrollHeight,
-        clientH: he.clientHeight,
-        ellipsis: cs.textOverflow === 'ellipsis' || (!!clamp && clamp !== 'none'),
+        flow: el !== top && (pos === 'static' || pos === 'relative'),
+        clipX,
+        clipY,
+        scrollW: he.scrollWidth ?? 0,
+        clientW: he.clientWidth ?? 0,
+        scrollH: he.scrollHeight ?? 0,
+        clientH: he.clientHeight ?? 0,
+        ellipsis: cs.textOverflow === 'ellipsis',
+        lineClamp,
         interactive: control,
         inline: inlineLink,
       });
@@ -225,7 +263,11 @@ export function measureLayout(top: Element, a: MeasureArgs): LayoutNode[] {
     if (skipSubtree.has(tag)) return;
     for (const child of el.children) walk(child, id);
   };
-  for (const child of top.children) walk(child, null);
+  if (isRootDoc) {
+    for (const child of top.children) walk(child, null);
+  } else {
+    walk(top, null);
+  }
   return nodes;
 }
 

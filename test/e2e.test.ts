@@ -118,6 +118,13 @@ button { border: 0; width: 60px; height: 30px; margin: 0; display: block; }
 <div class="skip" style="width:80px;height:20px;overflow:hidden;white-space:nowrap">Clipped but ignored text content</div>
 <div data-pixelgate-hide style="width:50px;height:10px;overflow:hidden;white-space:nowrap">hidden from every check</div>
 </body></html>`,
+      '/layout-edges': () => `<!doctype html><html lang="en"><body style="margin:0;font:14px sans-serif">
+<div class="scroll-y" style="width:120px;height:40px;overflow-x:hidden;overflow-y:auto"><div style="height:120px">scrollable content</div></div>
+<div class="faded" style="opacity:0"><button style="width:12px;height:12px;padding:0">x</button><div style="width:40px;height:16px;overflow:hidden;white-space:nowrap">invisible clipped text</div></div>
+<div class="collapsed-btn" style="height:0;overflow:hidden"><button style="width:12px;height:12px;padding:0">x</button></div>
+<a href="#main" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap">Skip to main content</a>
+<div class="ellipsis-vert" style="width:80px;height:16px;line-height:16px;overflow:hidden;text-overflow:ellipsis">Line one wraps onto a second line and gets vertically cut off</div>
+</body></html>`,
       '/wide': () => `<!doctype html><body style="margin:0"><div style="width:900px;height:10px;background:#000"></div></body>`,
       '/boom': () => `<!doctype html><body style="margin:0"><script>throw new Error('boom')</script></body>`,
       '/noisy': () => `<!doctype html><body style="margin:0"><img src="/missing.png"><img src="/missing.png">
@@ -416,6 +423,46 @@ describe('checks without a baseline: a11y, overflow, page errors', () => {
     const clean = await run(at('.pg-layout-clean', '/dark', { checks: { layout: true } }));
     assert.equal(clean.results[0]!.layout, undefined);
     assert.equal(clean.summary.layout, 0);
+    // Scoped root element itself is checked for clipping / target size
+    const scopedClip = (await run(at('.pg-layout-root-clip', '/layout', { checks: { layout: true } }, { selector: '.name' }))).results[0]!;
+    assert.deepEqual(scopedClip.layout?.map((p) => p.kind), ['clipped'], JSON.stringify(scopedClip.layout));
+  });
+
+  it('layout: per-axis clipping, opacity:0/sr-only/collapsed pruning, invalid ignore error, and HTML report rendering', async () => {
+    const edgesCfg = at('.pg-layout-edges', '/layout-edges', { checks: { layout: true } });
+    const outDir = edgesCfg.outDir;
+    const report = await run(edgesCfg);
+    const r = report.results[0]!;
+    // Only .ellipsis-vert (vertical clip despite text-overflow:ellipsis) should be reported;
+    // overflow-x:hidden/overflow-y:auto, opacity:0 subtree, collapsed button, and sr-only skip link must produce zero findings.
+    assert.deepEqual(
+      (r.layout ?? []).map((p) => `${p.kind}:${p.selector.split(' > ').pop()}`),
+      ['clipped:div.ellipsis-vert'],
+      JSON.stringify(r.layout),
+    );
+    assert.match(r.layout![0]!.detail, /tall in a 16px box/);
+
+    // Invalid ignore CSS selector produces a clear snapshot error naming the bad selector
+    const badSel = await run(at('.pg-layout-badsel', '/layout-edges', { checks: { layout: { ignore: ['div >'] } } }));
+    assert.equal(badSel.results[0]!.status, 'error');
+    assert.match(badSel.results[0]!.error ?? '', /invalid CSS selector "div >"/);
+
+    // Generated report/index.html with layout findings loads in Chromium with zero page errors and renders the findings
+    const { chromium } = await import('playwright');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      await page.goto('file://' + path.join(outDir, 'report', 'index.html'));
+      await page.waitForSelector('#list .card');
+      assert.deepEqual(pageErrors, []);
+      const text = await page.locator('#list').textContent();
+      assert.match(text ?? '', /layout problems:/);
+      assert.match(text ?? '', /div\.ellipsis-vert/);
+    } finally {
+      await browser.close();
+    }
   });
 
   it('page errors: counted always, failing only when failOn lists them', async () => {

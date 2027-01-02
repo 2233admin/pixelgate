@@ -9,7 +9,8 @@ import {
   type LayoutNode,
   type ResolvedLayoutOptions,
 } from '../src/layout.js';
-import { checkFindings, summarize, type SnapshotResult } from '../src/report.js';
+import { renderHtml } from '../src/html.js';
+import { checkFindings, summarize, type Report, type SnapshotResult } from '../src/report.js';
 
 const ALL: ResolvedLayoutOptions = { overlap: true, clipped: true, minTarget: DEFAULT_MIN_TARGET, ignore: [] };
 
@@ -26,12 +27,14 @@ const box = (over: Partial<LayoutNode> = {}): LayoutNode => {
     w,
     h,
     flow: true,
-    clip: false,
+    clipX: false,
+    clipY: false,
     scrollW: w,
     clientW: w,
     scrollH: h,
     clientH: h,
     ellipsis: false,
+    lineClamp: false,
     interactive: false,
     inline: false,
     ...over,
@@ -97,26 +100,39 @@ describe('layout: overlap', () => {
 
 describe('layout: clipped', () => {
   it('overflow hidden with more content than box and no ellipsis is cut off', () => {
-    const n = box({ selector: 'div.name', clip: true, w: 100, h: 20, clientW: 100, scrollW: 160 });
+    const n = box({ selector: 'div.name', clipX: true, clipY: true, w: 100, h: 20, clientW: 100, scrollW: 160 });
     const { problems } = findLayoutProblems([n], ALL);
     assert.deepEqual(problems, [{ kind: 'clipped', selector: 'div.name', detail: 'cut off: 160px wide in a 100px box' }]);
   });
 
   it('reports height too, and both together', () => {
-    const tall = box({ clip: true, clientH: 20, scrollH: 60 });
+    const tall = box({ clipX: true, clipY: true, clientH: 20, scrollH: 60 });
     assert.match(findLayoutProblems([tall], ALL).problems[0]!.detail, /60px tall in a 20px box/);
-    const both = box({ clip: true, clientW: 100, scrollW: 150, clientH: 20, scrollH: 60 });
+    const both = box({ clipX: true, clipY: true, clientW: 100, scrollW: 150, clientH: 20, scrollH: 60 });
     assert.match(findLayoutProblems([both], ALL).problems[0]!.detail, /150px wide.*60px tall/);
   });
 
-  it('an ellipsis or line clamp is a deliberate cut; a scroll container and a box that fits are not clipped', () => {
-    assert.deepEqual(findLayoutProblems([box({ clip: true, ellipsis: true, clientW: 100, scrollW: 160 })], ALL).problems, []);
-    assert.deepEqual(findLayoutProblems([box({ clip: false, clientW: 100, scrollW: 160 })], ALL).problems, []);
-    assert.deepEqual(findLayoutProblems([box({ clip: true, clientW: 100, scrollW: 100.5 })], ALL).problems, []);
+  it('checks clip per axis: overflow-x hidden with overflow-y auto is not vertically clipped', () => {
+    const scrollableY = box({ clipX: true, clipY: false, clientW: 100, scrollW: 100, clientH: 200, scrollH: 600 });
+    assert.deepEqual(findLayoutProblems([scrollableY], ALL).problems, []);
+    const scrollableX = box({ clipX: false, clipY: true, clientW: 100, scrollW: 400, clientH: 200, scrollH: 200 });
+    assert.deepEqual(findLayoutProblems([scrollableX], ALL).problems, []);
+  });
+
+  it('an ellipsis exempts horizontal clip only; lineClamp exempts vertical clip; a scroll container and a box that fits are not clipped', () => {
+    assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, ellipsis: true, clientW: 100, scrollW: 160 })], ALL).problems, []);
+    const ellipsisButVertClip = findLayoutProblems(
+      [box({ selector: 'div.wrap', clipX: true, clipY: true, ellipsis: true, clientW: 100, scrollW: 100, clientH: 20, scrollH: 60 })],
+      ALL,
+    ).problems;
+    assert.deepEqual(ellipsisButVertClip, [{ kind: 'clipped', selector: 'div.wrap', detail: 'cut off: 60px tall in a 20px box' }]);
+    assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, lineClamp: true, clientH: 40, scrollH: 120 })], ALL).problems, []);
+    assert.deepEqual(findLayoutProblems([box({ clipX: false, clipY: false, clientW: 100, scrollW: 160 })], ALL).problems, []);
+    assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, clientW: 100, scrollW: 100.5 })], ALL).problems, []);
   });
 
   it('a collapsed box (zero height) hides its content on purpose', () => {
-    assert.deepEqual(findLayoutProblems([box({ clip: true, h: 0, clientH: 0, scrollH: 80 })], ALL).problems, []);
+    assert.deepEqual(findLayoutProblems([box({ clipX: true, clipY: true, h: 0, clientH: 0, scrollH: 80 })], ALL).problems, []);
   });
 });
 
@@ -180,8 +196,36 @@ describe('layout: config and report', () => {
 
   it('bad options are rejected with the key named', () => {
     assert.throws(() => resolveChecks('t', { layout: { minTarget: -1 } }, undefined), /minTarget/);
+    assert.throws(() => resolveChecks('t', { layout: { minTarget: Number.POSITIVE_INFINITY } }, undefined), /minTarget/);
+    assert.throws(() => resolveChecks('t', { layout: { minTarget: Number.NaN } }, undefined), /minTarget/);
     assert.throws(() => resolveChecks('t', { layout: { minTarget: '24' as unknown as number } }, undefined), /minTarget/);
     assert.throws(() => resolveChecks('t', { layout: { ignore: [1] as unknown as string[] } }, undefined), /ignore/);
+    assert.throws(() => resolveChecks('t', { layout: { ignore: ['   '] } }, undefined), /ignore/);
+    assert.throws(() => resolveChecks('t', { layout: { overlap: 'yes' as unknown as boolean } }, undefined), /overlap/);
+    assert.throws(() => resolveChecks('t', { layout: { clipped: 1 as unknown as boolean } }, undefined), /clipped/);
+  });
+
+  it('renderHtml emits syntactically valid inline JavaScript for layout findings', () => {
+    const r: SnapshotResult = {
+      target: 'desktop',
+      name: 'home',
+      status: 'unchanged',
+      layout: [{ kind: 'target', selector: 'button.tiny', detail: '16x16px, under 24px', count: 2 }],
+      layoutDropped: 1,
+    } as SnapshotResult;
+    const report: Report = {
+      version: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      failOn: ['changed', 'error'],
+      ...summarize([r], ['changed', 'error']),
+      results: [r],
+    };
+    const html = renderHtml(report);
+    const scripts = [...html.matchAll(/<script(?:[^>]*)>([\s\S]*?)<\/script>/g)];
+    const inlineJs = scripts[scripts.length - 1]?.[1];
+    assert.ok(inlineJs, 'expected inline script in HTML report');
+    // Must compile cleanly with no SyntaxError (e.g. unescaped raw newline in string literal).
+    assert.doesNotThrow(() => new Function(inlineJs));
   });
 
   it('a layout finding is counted in the summary and gates only when listed in failOn', () => {
