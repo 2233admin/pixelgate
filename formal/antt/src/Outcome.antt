@@ -1,0 +1,65 @@
+-- Formal model and invariants for src/outcome.ts & src/report.ts gating logic
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+pub data UpdateMode : Type 0 where
+  modeNone modeNew modeAll : UpdateMode
+
+pub data OutcomeKind : Type 0 where
+  captureError unstable matchedImmediate matchedAfterCompare missingBaseline missingCurrent
+        updateReference mismatch :
+      OutcomeKind
+
+pub determineOutcome : Bool → Bool → Bool → Bool → Bool → UpdateMode → OutcomeKind
+determineOutcome hasError stable hasRef matchedImm comparePass mode = cond hasError captureError (
+    cond stable
+      (cond hasRef
+        (cond matchedImm matchedImmediate (
+          cond comparePass matchedAfterCompare
+            (elim mode [ modeNone ↦ mismatch | modeNew ↦ mismatch | modeAll ↦ updateReference ])))
+        (elim mode [
+          | modeNone ↦ missingCurrent
+          | modeNew ↦ missingBaseline
+          | modeAll ↦ missingBaseline
+        ]))
+      unstable)
+
+pub writesBaseline : OutcomeKind → Bool
+writesBaseline captureError = false
+writesBaseline unstable = false
+writesBaseline matchedImmediate = false
+writesBaseline matchedAfterCompare = false
+writesBaseline missingBaseline = true
+writesBaseline missingCurrent = false
+writesBaseline updateReference = true
+writesBaseline mismatch = false
+
+-- Theorem 11: CI mode (`update: 'none'`) NEVER writes or mutates baselines under any input.
+pub ci-none-never-writes-baseline : (hasError stable hasRef matchedImm comparePass : Bool)
+    → writesBaseline (determineOutcome hasError stable hasRef matchedImm comparePass modeNone)
+      ≡ false
+unfolding determineOutcome writesBaseline
+ci-none-never-writes-baseline hasError stable hasRef matchedImm comparePass = grind_qf
+
+-- Theorem 12: Capture errors strictly take precedence over all other states.
+pub error-takes-precedence : (stable hasRef matchedImm comparePass : Bool) (mode : UpdateMode)
+    → determineOutcome true stable hasRef matchedImm comparePass mode ≡ captureError
+unfolding determineOutcome
+error-takes-precedence stable hasRef matchedImm comparePass mode = refl
+
+-- Theorem 13: Unstable/flickering captures NEVER overwrite baselines, even in `update: 'all'` mode.
+pub unstable-never-writes-baseline :
+    (hasError hasRef matchedImm comparePass : Bool) (mode : UpdateMode)
+    → writesBaseline (determineOutcome hasError false hasRef matchedImm comparePass mode) ≡ false
+unfolding determineOutcome writesBaseline
+unstable-never-writes-baseline hasError hasRef matchedImm comparePass mode = grind_qf
+
+-- Gate failure model for src/report.ts `summarize` / `approve` non-bypass contract:
+-- `statusFails` = visual/ARIA status is in failOn; `checkFails` = any check finding (cls/layout/stress/a11y/overflow/errors) is in failOn.
+pub gateFailed : Bool → Bool → Bool
+gateFailed statusFails checkFails = cond statusFails true checkFails
+
+-- Theorem 14: Approving pixels/ARIA (setting statusFails = false) NEVER clears a gating check failure.
+pub approve-cannot-bypass-gating-check : gateFailed false true ≡ true
+unfolding gateFailed
+approve-cannot-bypass-gating-check = refl

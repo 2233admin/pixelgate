@@ -1,0 +1,21 @@
+-- Formal model and invariants for src/handoff.ts (clampWords tight budget guarantee, commit ee1a5cb)
+from Prim.Native.Nat use max, ℕ, ◌≤◌
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- Matches clampWords: if rawWords <= maxWords return rawWords, else max(1, maxWords).
+pub clampedWordCount : ℕ → ℕ → ℕ
+clampedWordCount rawWords maxWords = cond (leb rawWords maxWords) rawWords (max 1 maxWords)
+
+-- Theorem 18: For every positive word budget (1 <= maxWords), output never exceeds maxWords.
+pub handoff-respects-budget :
+    (rawWords maxWords : ℕ) → 1 ≤ maxWords → clampedWordCount rawWords maxWords ≤ maxWords
+unfolding clampedWordCount
+handoff-respects-budget rawWords maxWords h = grind
+
+-- Theorem 19: Output already within budget is preserved verbatim without truncation.
+pub handoff-preserves-under-budget :
+    (rawWords maxWords : ℕ) → rawWords ≤ maxWords → clampedWordCount rawWords maxWords ≡ rawWords
+unfolding clampedWordCount
+handoff-preserves-under-budget rawWords maxWords h = grind
