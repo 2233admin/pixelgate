@@ -1,0 +1,65 @@
+-- Formal model and invariants for src/layout.ts (partialOverlap & MAX_PROBLEMS cap conservation)
+from Prim.Native.Nat use max, min, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ◌≡◌
+
+pub record Box : Type 0 where
+  pub x : ℕ
+  pub y : ℕ
+  pub w : ℕ
+  pub h : ℕ
+
+-- Matches TOLERANCE = 1 in src/layout.ts.
+-- Containment check `holds(outer, inner)` without underflow on ℕ:
+-- i.x + 1 >= o.x  and  i.y + 1 >= o.y  and  i.x + i.w <= o.x + o.w + 1  and  i.y + i.h <= o.y + o.h + 1
+pub holds : Box → Box → Bool
+holds o i =
+    leb o.x (i.x + 1)
+    && leb o.y (i.y + 1)
+    && leb (i.x + i.w) (o.x + o.w + 1)
+    && leb (i.y + i.h) (o.y + o.h + 1)
+
+-- Intersection span along one axis exceeds TOLERANCE = 1 iff max(a0, b0) + 1 < min(a1, b1).
+pub axisOverlaps : ℕ → ℕ → ℕ → ℕ → Bool
+axisOverlaps a0 a1 b0 b1 = ltb (max a0 b0 + 1) (min a1 b1)
+
+pub partialOverlapBool : Box → Box → Bool
+partialOverlapBool a b =
+    cond
+      (axisOverlaps a.x (a.x + a.w) b.x (b.x + b.w) && axisOverlaps a.y (a.y + a.h) b.y (b.y + b.h))
+      (cond (holds a b) false (cond (holds b a) false true)) false
+
+-- Theorem 7: Identical boxes never trigger a collision (anti-reflexivity).
+pub partial-overlap-irrefl : (a : Box) → partialOverlapBool a a ≡ false
+unfolding partialOverlapBool holds axisOverlaps
+partial-overlap-irrefl a = grind
+
+-- Theorem 8: Containment exclusion — if outer holds inner, partialOverlapBool is false.
+pub partial-overlap-containment-left :
+    (a b : Box) → holds a b ≡ true → partialOverlapBool a b ≡ false
+unfolding partialOverlapBool
+partial-overlap-containment-left a b h = grind
+
+pub partial-overlap-containment-right :
+    (a b : Box) → holds b a ≡ true → partialOverlapBool a b ≡ false
+unfolding partialOverlapBool
+partial-overlap-containment-right a b h = grind
+
+-- Theorem 9: Partial overlap is strictly symmetric in DOM sibling order.
+pub partial-overlap-symm : (a b : Box) → partialOverlapBool a b ≡ partialOverlapBool b a
+unfolding partialOverlapBool holds axisOverlaps
+partial-overlap-symm a b = grind
+
+-- Matches findLayoutProblems() cap accounting (MAX_PROBLEMS = 50)
+pub keptCount : ℕ → ℕ → ℕ
+keptCount total cap = min total cap
+
+pub droppedCount : ℕ → ℕ → ℕ
+droppedCount total cap = total - min total cap
+
+-- Theorem 10: Conservation of findings — kept + dropped == total and kept <= cap.
+pub layout-cap-conservation : (total cap : ℕ)
+    → (keptCount total cap + droppedCount total cap ≡ total) × (keptCount total cap ≤ cap)
+unfolding keptCount droppedCount
+layout-cap-conservation total cap = (omega, omega)

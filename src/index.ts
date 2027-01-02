@@ -44,6 +44,24 @@ export {
   type AriaOutcome,
 } from './aria.js';
 export {
+  computeSessionWindowCls,
+  evaluateCls,
+  installClsObserver,
+  collectCls,
+  DEFAULT_MAX_CLS,
+  DEFAULT_CLS_MAX_ENTRIES,
+  CLS_THROTTLES,
+  type ClsOptions,
+  type ClsThrottle,
+  type ResolvedClsOptions,
+  type ClsRect,
+  type ClsSource,
+  type ClsEntry,
+  type RawClsEntry,
+  type RawClsMeasurement,
+  type ClsFinding,
+} from './cls.js';
+export {
   collectLayout,
   findLayoutProblems,
   measureLayout,
@@ -55,10 +73,40 @@ export {
   type LayoutProblem,
   type ResolvedLayoutOptions,
 } from './layout.js';
+export {
+  runStressCheck,
+  evaluateStressDiff,
+  stressTransformText,
+  STRESS_PRESETS,
+  type StressPreset,
+  type StressOptions,
+  type ResolvedStressOptions,
+  type StressFinding,
+} from './stress.js';
 export { safeName, resolveUrl } from './names.js';
 export { storiesFromIndex, fetchStorybookPages } from './storybook.js';
 export { startVite, type RunningServer } from './vite.js';
 export { renderMarkdown, commentMarker, type MarkdownOptions } from './markdown.js';
+export { buildDiagnostics, renderHandoff, type DiagnosticItem, type HandoffOptions } from './handoff.js';
+export {
+  inspectPage,
+  formatInspectText,
+  sanitizePageText,
+  classifyAnimatedProperties,
+  validateInspectUrl,
+  parseInspectStates,
+  DEFAULT_INSPECT_STATES,
+  COMPOSITOR_ONLY_PROPS,
+  LAYOUT_TRIGGER_PROPS,
+  type InspectOptions,
+  type InspectReport,
+  type InspectPseudoState,
+  type InspectBox,
+  type InspectStateDelta,
+  type InspectedAnimation,
+  type InspectedStyleMap,
+  type ReducedMotionCheck,
+} from './inspect.js';
 export {
   explore,
   parseTrace,

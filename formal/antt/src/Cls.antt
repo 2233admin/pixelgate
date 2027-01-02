@@ -1,0 +1,105 @@
+-- Formal model and invariants for src/cls.ts (computeSessionWindowCls & evaluateCls)
+-- Scaled non-negative integer arithmetic (10000 = 1.0000 CLS, matching round(v, 4)).
+from Prim.Native.Nat use max, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub record ShiftEvent : Type 0 where
+  pub startTimeMs : ℕ
+  pub val : ℕ
+  pub hadRecentInput : Bool
+
+pub record ClsState : Type 0 where
+  pub maxWindow : ℕ
+  pub windowSum : ℕ
+  pub windowStart : ℕ
+  pub prevTime : ℕ
+  pub totalScore : ℕ
+
+pub initClsState : ClsState
+initClsState = record {
+  maxWindow = 0;
+  windowSum = 0;
+  windowStart = 0;
+  prevTime = 0;
+  totalScore = 0;
+}
+
+-- Matches src/cls.ts: start new session window when windowSum == 0, gap > 1000ms, or span > 5000ms.
+pub startsNewWindow : ClsState → ShiftEvent → Bool
+startsNewWindow st e =
+    cond (eqb st.windowSum 0) true (
+      cond (ltb 1000 (e.startTimeMs - st.prevTime)) true
+        (ltb 5000 (e.startTimeMs - st.windowStart)))
+
+pub stepEvent : ClsState → ShiftEvent → ClsState
+stepEvent st e = cond e.hadRecentInput st (
+    cond (eqb e.val 0) st
+      let startsNew : Bool = startsNewWindow st e in
+        let newStart : ℕ = cond startsNew e.startTimeMs st.windowStart in
+        let newSum : ℕ = cond startsNew e.val (st.windowSum + e.val) in
+        let newMax : ℕ = max st.maxWindow newSum in
+        record {
+          maxWindow = newMax;
+          windowSum = newSum;
+          windowStart = newStart;
+          prevTime = e.startTimeMs;
+          totalScore = st.totalScore + e.val;
+        })
+
+pub foldCls : ClsState → List ShiftEvent → ClsState
+foldCls st [] = st
+foldCls st (e ∷ es) = foldCls (stepEvent st e) es
+
+pub runCls : List ShiftEvent → ClsState
+runCls es = foldCls initClsState es
+
+-- Invariant maintained across every transition: windowSum <= maxWindow <= totalScore
+abbrev pub ClsInv : ClsState → Type 0
+ClsInv st = (st.windowSum ≤ st.maxWindow) × (st.maxWindow ≤ st.totalScore)
+
+-- Theorem 1: Single step preserves ClsInv (windowSum <= maxWindow <= totalScore).
+pub cls-step-preserves-inv : (st : ClsState) (e : ShiftEvent) → ClsInv st → ClsInv (stepEvent st e)
+unfolding stepEvent
+cls-step-preserves-inv st e h = grind
+
+-- Theorem 2: Fold preserves ClsInv across arbitrary event streams.
+pub cls-fold-preserves-inv :
+    (es : List ShiftEvent) (st : ClsState) → ClsInv st → ClsInv (foldCls st es)
+unfolding foldCls
+cls-fold-preserves-inv [] st h = h
+cls-fold-preserves-inv (e ∷ es) st h =
+    cls-fold-preserves-inv es (stepEvent st e) (cls-step-preserves-inv st e h)
+
+-- Theorem 3: For all event streams, session-window CLS score never exceeds totalScore.
+pub cls-score-le-total : (es : List ShiftEvent) → (runCls es).maxWindow ≤ (runCls es).totalScore
+unfolding runCls initClsState
+cls-score-le-total es = (cls-fold-preserves-inv es initClsState (omega, omega)).1
+
+-- Theorem 4: Events with hadRecentInput = true are strictly excluded (no state mutation).
+pub cls-recent-input-ignored : (st : ClsState) (t v : ℕ)
+    → stepEvent st (record { startTimeMs = t; val = v; hadRecentInput = true }) ≡ st
+unfolding stepEvent
+cls-recent-input-ignored st t v = refl
+
+-- Matches src/cls.ts evaluateCls: unsupported engines never silently pass without marking unsupported.
+pub clsExceeded : Bool → ℕ → ℕ → Bool
+clsExceeded supported score threshold = supported && ltb threshold score
+
+pub clsUnsupported : Bool → Bool
+clsUnsupported supported = cond supported false true
+
+-- Theorem 5: Exceedance soundness — exceeded is true iff supported = true AND threshold < score.
+pub cls-exceeded-sound : (supported : Bool) (score threshold : ℕ)
+    → clsExceeded supported score threshold ≡ true
+    → (supported ≡ true) × (threshold < score)
+unfolding clsExceeded
+cls-exceeded-sound supported score threshold h = grind
+
+-- Theorem 6: Unsupported browser engines never silently report exceeded = true, and always flag unsupported = true.
+pub cls-unsupported-explicit : (score threshold : ℕ)
+    → (clsExceeded false score threshold ≡ false) × (clsUnsupported false ≡ true)
+unfolding clsExceeded clsUnsupported
+cls-unsupported-explicit score threshold = (refl, refl)

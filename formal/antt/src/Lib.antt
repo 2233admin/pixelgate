@@ -1,0 +1,7 @@
+-- Pixelgate Formal Verification Suite in Anthropic AnTT
+-- Machine-checked mathematical invariants for pixelgate's pure decision cores.
+pub mod Cls
+pub mod Layout
+pub mod Outcome
+pub mod Stress
+pub mod Handoff

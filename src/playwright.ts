@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test as base, type Locator, type TestInfo } from '@playwright/test';
 import { settle, shoot, watchPage, type CaptureResult, type CaptureSnap } from './capture.js';
+import { installClsObserver } from './cls.js';
 import { createMatcher } from './compare.js';
 import type { ResolvedConfig } from './config.js';
 import { ATTACHMENT, configFor, type PixelgateAttachment, type PixelgateOptions } from './playwright-shared.js';
@@ -77,6 +78,7 @@ export const test = base.extend<{ pixelgateOptions: PixelgateOptions; pixelgate:
     const target = cfg.targets[0]!;
     const matcher = createMatcher({ codec: cfg.codec, comparator: cfg.comparator.fn, options: cfg.comparator.options });
     const ext = `.${cfg.codec.extension}`;
+    const clsHandle = target.checks.cls ? await installClsObserver(page, target.browser, target.checks.cls) : undefined;
     const log = watchPage(page, target.checks);
     // What each list held at the previous screenshot of this test.
     const reported = { pageErrors: 0, consoleErrors: 0, httpErrors: 0 };
@@ -127,5 +129,6 @@ export const test = base.extend<{ pixelgateOptions: PixelgateOptions; pixelgate:
         return r;
       },
     });
+      await clsHandle?.cleanup();
   },
 });

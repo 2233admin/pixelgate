@@ -1,0 +1,32 @@
+-- Formal model and invariants for src/stress.ts (evaluateStressDiff baseline isolation)
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌
+
+-- Matches `const newOverflow = stressOverflowPx > baselineOverflowPx ? stressOverflowPx : 0`
+pub stressOverflowDelta : ℕ → ℕ → ℕ
+stressOverflowDelta baseOv stressOv = cond (ltb baseOv stressOv) stressOv 0
+
+pub hasStressFinding : ℕ → ℕ → ℕ → Bool
+hasStressFinding baseOv stressOv newLayoutCount =
+    cond (eqb (stressOverflowDelta baseOv stressOv) 0) (cond (eqb newLayoutCount 0) false true) true
+
+-- Theorem 15: Baseline overflow is never double-reported when stress does not strictly worsen it.
+pub stress-no-regression-zero-delta :
+    (baseOv stressOv : ℕ) → stressOv ≤ baseOv → stressOverflowDelta baseOv stressOv ≡ 0
+unfolding stressOverflowDelta
+stress-no-regression-zero-delta baseOv stressOv h = grind
+
+-- Theorem 16: Strict overflow worsening reports the exact stressed overflow value (> 0).
+pub stress-strict-worsening-detected : (baseOv stressOv : ℕ)
+    → baseOv < stressOv
+    → (stressOverflowDelta baseOv stressOv ≡ stressOv) × (0 < stressOverflowDelta baseOv stressOv)
+unfolding stressOverflowDelta
+stress-strict-worsening-detected baseOv stressOv h = grind
+
+-- Theorem 17: Zero new layout problems and non-worsened overflow produces no false-positive stress finding.
+pub stress-clean-no-finding :
+    (baseOv stressOv : ℕ) → stressOv ≤ baseOv → hasStressFinding baseOv stressOv 0 ≡ false
+unfolding hasStressFinding stressOverflowDelta
+stress-clean-no-finding baseOv stressOv h = grind

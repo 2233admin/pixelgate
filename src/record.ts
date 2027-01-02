@@ -57,6 +57,8 @@ export async function recordCapture(cfg: ResolvedConfig, c: CaptureResult, compa
   if (c.overflowPx) r.overflowPx = c.overflowPx;
   if (c.layout?.length) r.layout = c.layout;
   if (c.layoutDropped) r.layoutDropped = c.layoutDropped;
+  if (c.cls) r.cls = c.cls;
+  if (c.stress) r.stress = c.stress;
   // A failed capture compares no ARIA snapshot.
   if (r.status !== 'error' && c.aria !== undefined) {
     const ariaPaths = { baseline: baselinePath(cfg, c.target, c.name, ARIA_EXT), current: currentPath(cfg, c.target, c.name, ARIA_EXT) };

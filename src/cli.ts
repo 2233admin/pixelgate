@@ -5,6 +5,8 @@ import { parseArgs } from 'node:util';
 import { CHECKS, findConfigFile, loadConfig } from './config.js';
 import { resolveEngine } from './engine.js';
 import { explore } from './explore.js';
+import { formatInspectText, inspectPage, parseInspectStates } from './inspect.js';
+import { renderHandoff } from './handoff.js';
 import { renderMarkdown } from './markdown.js';
 import { approve, readReport, reportDir, type OutDir } from './report.js';
 import { run } from './run.js';
@@ -17,9 +19,12 @@ Usage:
   pixelgate approve  [--config <file> | --out-dir <dir>] [--from <dir>] [--only <glob>]... [--prune]
   pixelgate summary  [--config <file> | --out-dir <dir>] [--id <id>] [--report-url <url>]
                      [--run-url <url>] [--image-base <url>] [--accept-command <cmd>]
+                     [--handoff [--max-words <n>]]
   pixelgate explore  <url> [spec] [--engine <path>] [--time-limit <dur>] [--keep-going] [--headed]
                      [--width <px>] [--height <px>] [--device-scale-factor <n>] [--allow-url <pattern>]...
                      [--config <file>] [--out-dir <dir>] [--json]
+  pixelgate inspect  <url> [--selector <css>] [--states <list>] [--viewport <WxH>]
+                     [--screenshots <dir>] [--timeout <ms>] [--aria] [--json]
   pixelgate engine   install | path
   pixelgate skill    [install [--dir <dir>]]
 
@@ -38,12 +43,16 @@ approve  Promote current screenshots (and .aria.yml ARIA snapshots) of
          Without a pixelgate config, uses --out-dir (default .pixelgate).
 summary  Print the last report as Markdown for a pull-request comment or CI job
          summary. --image-base is the URL the report's image paths resolve
-         against (no images without it).
+         against (no images without it). With --handoff, emits a concise
+         coding-agent handoff prompt (default <=500 words) with expected/actual/fix.
 
 explore  Property-based exploration of <url> with the vendored Bombadil engine (--engine,
          PIXELGATE_ENGINE, else downloaded and sha256-verified on first use): random clicks and typing, checked against LTL properties. Writes
          <outDir>/explore/. Exit 0 = no violations, 1 = violations, 2 = engine/usage error.
          Chromium only; it clicks everything, so point it at local or throwaway environments.
+inspect  Read-only real-browser UI probe (provenance=measured): computed styles, pseudo-state
+         displacement/style diffs, document.getAnimations() timing & layout-prop audit, and
+         prefers-reduced-motion check. Never submits forms or executes page instructions.
 engine   install: fetch the engine for this platform into the cache (e.g. in CI) and print its path.
          path: print the path if it is already available (PIXELGATE_ENGINE or cache), without downloading.
          Exit 2 when it is not.
@@ -125,6 +134,9 @@ async function main(argv: string[]): Promise<number> {
           r.a11y?.length && `a11y ${r.a11y.map((v) => v.id).join(',')}`,
           r.overflowPx && `overflow ${r.overflowPx}px`,
           r.layout?.length && `layout ${r.layout.length + (r.layoutDropped ?? 0)}`,
+          r.cls?.exceeded && `cls ${r.cls.score.toFixed(3)}`,
+          r.cls?.unsupported && 'cls unsupported',
+          r.stress && `stress(${r.stress.preset}) ${r.stress.layout?.length ?? 0} layout${r.stress.overflowPx ? ` +${r.stress.overflowPx}px overflow` : ''}`,
           r.consoleErrors?.length && `console errors ${r.consoleErrors.length + (r.consoleErrorsDropped ?? 0)}`,
           r.httpErrors?.length && `failed requests ${r.httpErrors.length + (r.httpErrorsDropped ?? 0)}`,
           r.aria && r.aria.status !== 'unchanged' && `aria ${r.aria.status}`,
@@ -186,6 +198,8 @@ async function main(argv: string[]): Promise<number> {
         'run-url': { type: 'string' },
         'image-base': { type: 'string' },
         'accept-command': { type: 'string' },
+        handoff: { type: 'boolean' },
+        'max-words': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -193,7 +207,19 @@ async function main(argv: string[]): Promise<number> {
       console.log(HELP);
       return 0;
     }
-    const report = await readReport(await outDir(values.config, values['out-dir']));
+    const o = await outDir(values.config, values['out-dir']);
+    const report = await readReport(o);
+    if (values.handoff) {
+      let maxWords: number | undefined;
+      if (values['max-words'] !== undefined) {
+        const n = Number(values['max-words']);
+        if (!Number.isInteger(n) || n < 50) throw new Error('--max-words must be an integer >= 50');
+        maxWords = n;
+      }
+      const outDirLabel = (path.relative(cwd, o.outDir) || '.').split(path.sep).join('/');
+      process.stdout.write(renderHandoff(report, { maxWords, outDirLabel }));
+      return 0;
+    }
     process.stdout.write(
       renderMarkdown(report, {
         id: values.id,
@@ -264,6 +290,45 @@ report: ${path.join(r.dir, 'explore.html')}`,
     );
     if (values.json) process.stdout.write(JSON.stringify(rep, null, 2) + '\n');
     return r.exitCode;
+  }
+  if (cmd === 'inspect') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        selector: { type: 'string', short: 's' },
+        states: { type: 'string' },
+        viewport: { type: 'string' },
+        screenshots: { type: 'string' },
+        timeout: { type: 'string' },
+        aria: { type: 'boolean' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const [url, ...extra] = positionals;
+    if (!url || extra.length) throw new Error('usage: pixelgate inspect <url> [--selector <css>] [--states <list>] [--viewport <WxH>] [--screenshots <dir>] [--aria] [--json]');
+    let timeoutMs: number | undefined;
+    if (values.timeout !== undefined) {
+      const n = Number(values.timeout);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('--timeout must be a positive number of milliseconds');
+      timeoutMs = n;
+    }
+    const report = await inspectPage({
+      url,
+      selector: values.selector,
+      states: values.states !== undefined ? parseInspectStates(values.states) : undefined,
+      viewport: values.viewport,
+      screenshotsDir: values.screenshots ? path.resolve(cwd, values.screenshots) : undefined,
+      aria: values.aria,
+      timeoutMs,
+    });
+    process.stdout.write(values.json ? JSON.stringify(report, null, 2) + '\n' : formatInspectText(report));
+    return 0;
   }
   if (cmd === 'engine') {
     const { values, positionals } = parseArgs({
