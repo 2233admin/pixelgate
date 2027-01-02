@@ -191,11 +191,21 @@ function inside(dir: string, rel: string): string {
   return abs;
 }
 
+/** Ensures `relPath` points strictly inside `<o>/baseline/`. */
+function insideBaseline(o: OutDir, relPath: string): string {
+  const baselineRoot = path.join(o.outDir, 'baseline');
+  const abs = inside(o.outDir, relPath);
+  const back = path.relative(baselineRoot, abs);
+  if (!back || back.startsWith('..') || path.isAbsolute(back)) throw new Error(`Baseline path escapes ${baselineRoot}: ${relPath}`);
+  return abs;
+}
+
 /** Copies `srcRel` (under the source out dir) to `<o>/baseline/<target>/`; returns the new baseline path. */
 async function promote(source: OutDir, o: OutDir, target: string, srcRel: string | undefined): Promise<string | undefined> {
   const src = srcRel && inside(source.outDir, srcRel);
   if (!src || !existsSync(src)) return undefined;
-  const dest = inside(o.outDir, path.join('baseline', target, path.basename(src)));
+  const baselineRoot = path.join(o.outDir, 'baseline');
+  const dest = inside(baselineRoot, path.join(target, path.basename(src)));
   await mkdir(path.dirname(dest), { recursive: true });
   await copyFile(src, dest);
   return rel(o, dest);
@@ -214,20 +224,41 @@ export async function approve(o: OutDir, opts: ApproveOptions = {}): Promise<Sna
       // Paths come from the report, so the file format (png/jpg/...) is whatever the run wrote.
       // Mode `new` and Vitest write a brand-new reference straight to baseline; in place there is
       // nothing to copy then, but from another run that baseline is the screenshot to take.
-      r.baseline = (await promote(source, o, r.target, r.current ?? (opts.from ? r.baseline : undefined))) ?? r.baseline;
+      const shotSrc = r.current ?? (opts.from ? r.baseline : undefined);
+      if (shotSrc) {
+        const promoted = await promote(source, o, r.target, shotSrc);
+        if (!promoted) throw new Error(`Cannot approve "${r.name}" (${r.target}): source file missing (${shotSrc})`);
+        r.baseline = promoted;
+        acted = true;
+      } else if (!opts.from && r.status === 'added' && r.baseline) {
+        if (!existsSync(insideBaseline(o, r.baseline))) {
+          throw new Error(`Cannot approve "${r.name}" (${r.target}): baseline file missing (${r.baseline})`);
+        }
+        acted = true;
+      }
       // The ARIA snapshot is approved with the screenshot, by the same rules.
       const a = r.aria;
       if (a && a.status !== 'unchanged' && a.status !== 'removed') {
-        a.baseline = (await promote(source, o, r.target, a.current ?? (opts.from ? a.baseline : undefined))) ?? a.baseline;
+        const ariaSrc = a.current ?? (opts.from ? a.baseline : undefined);
+        if (ariaSrc) {
+          const promoted = await promote(source, o, r.target, ariaSrc);
+          if (!promoted) throw new Error(`Cannot approve "${r.name}" (${r.target}): source ARIA file missing (${ariaSrc})`);
+          a.baseline = promoted;
+          acted = true;
+        } else if (!opts.from && a.status === 'added' && a.baseline) {
+          if (!existsSync(insideBaseline(o, a.baseline))) {
+            throw new Error(`Cannot approve "${r.name}" (${r.target}): ARIA baseline missing (${a.baseline})`);
+          }
+          acted = true;
+        }
       }
-      acted = true;
     }
     if (opts.prune && r.status === 'removed' && r.baseline) {
-      await unlink(inside(o.outDir, r.baseline)).catch(() => {});
+      await unlink(insideBaseline(o, r.baseline)).catch(() => {});
       acted = true;
     }
     if (opts.prune && r.aria?.status === 'removed' && r.aria.baseline) {
-      await unlink(inside(o.outDir, r.aria.baseline)).catch(() => {});
+      await unlink(insideBaseline(o, r.aria.baseline)).catch(() => {});
       acted = true;
     }
     if (acted) done.push(r);
@@ -237,8 +268,17 @@ export async function approve(o: OutDir, opts: ApproveOptions = {}): Promise<Sna
   // Reflect the approval in the report so a re-opened review page is not stale.
   const key = (r: SnapshotResult) => `${r.target}\0${r.name}`;
   const approved = new Set(done.map(key));
-  const settled = ({ aria, ...r }: SnapshotResult): SnapshotResult => {
-    const out: SnapshotResult = { ...r, status: 'unchanged', diff: undefined };
+  const settled = ({
+    aria,
+    current: _current,
+    diff: _diff,
+    diffPixels: _diffPixels,
+    diffRatio: _diffRatio,
+    sizeChanged: _sizeChanged,
+    message: _message,
+    ...r
+  }: SnapshotResult): SnapshotResult => {
+    const out: SnapshotResult = { ...r, status: 'unchanged' };
     // An approved ARIA snapshot now matches. A removed one stays reported until it is pruned,
     // so a later `approve --prune` still finds the stray `.aria.yml`.
     if (aria?.status === 'removed') {

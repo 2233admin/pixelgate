@@ -21,7 +21,14 @@ export interface RunOptions {
 
 export async function collectSnaps(cfg: ResolvedConfig, only?: string[], baseUrl?: string): Promise<PageSnap[]> {
   const snaps = cfg.pages.map((p) => ({ ...p, url: resolveUrl(p.url, baseUrl) }));
-  if (cfg.storybook) snaps.push(...(await fetchStorybookPages(cfg.storybook)));
+  if (cfg.storybook) snaps.push(...(await fetchStorybookPages(cfg.storybook, cfg.timeoutMs)));
+  const seenFiles = new Map<string, string>();
+  for (const s of snaps) {
+    const fileKey = safeName(s.name);
+    const prev = seenFiles.get(fileKey);
+    if (prev !== undefined) throw new Error(`Duplicate snapshot file name "${fileKey}" (from "${prev}" and "${s.name}")`);
+    seenFiles.set(fileKey, s.name);
+  }
   return only?.length ? snaps.filter((s) => matchesAny(s.name, only)) : snaps;
 }
 

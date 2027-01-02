@@ -19,7 +19,7 @@ Usage:
                      [--run-url <url>] [--image-base <url>] [--accept-command <cmd>]
   pixelgate explore  <url> [spec] [--engine <path>] [--time-limit <dur>] [--keep-going] [--headed]
                      [--width <px>] [--height <px>] [--device-scale-factor <n>] [--allow-url <pattern>]...
-                     [--config <file>] [--out-dir <dir>]
+                     [--config <file>] [--out-dir <dir>] [--json]
   pixelgate engine   install | path
   pixelgate skill    [install [--dir <dir>]]
 
@@ -55,58 +55,62 @@ skill    Print the agent skill: how a coding agent should run, read and approve 
 --json   Print the report JSON to stdout (progress goes to stderr).`;
 
 async function main(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      config: { type: 'string', short: 'c' },
-      only: { type: 'string', multiple: true },
-      json: { type: 'boolean' },
-      prune: { type: 'boolean' },
-      'out-dir': { type: 'string' },
-      from: { type: 'string' },
-      update: { type: 'boolean', short: 'u' },
-      ci: { type: 'boolean' },
-      id: { type: 'string' },
-      'report-url': { type: 'string' },
-      'run-url': { type: 'string' },
-      'image-base': { type: 'string' },
-      'accept-command': { type: 'string' },
-      engine: { type: 'string' },
-      'time-limit': { type: 'string' },
-      'keep-going': { type: 'boolean' },
-      headed: { type: 'boolean' },
-      width: { type: 'string' },
-      height: { type: 'string' },
-      'device-scale-factor': { type: 'string' },
-      'allow-url': { type: 'string', multiple: true },
-      dir: { type: 'string' },
-      // Declared only to refuse it with a reason (mobile emulation is not offered for explore).
-      device: { type: 'string' },
-      help: { type: 'boolean', short: 'h' },
-      version: { type: 'boolean', short: 'v' },
-    },
-  });
-  if (values.version) {
-    // package.json sits one level up from both src/ and dist/.
-    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-    console.log(pkg.version);
-    return 0;
-  }
-  const cmd = positionals[0];
-  if (values.help || !cmd) {
+  if (argv.length === 0) {
     console.log(HELP);
-    return cmd || values.help ? 0 : 2;
+    return 2;
   }
+  if (argv[0]!.startsWith('-')) {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        version: { type: 'boolean', short: 'v' },
+      },
+    });
+    if (values.version) {
+      // package.json sits one level up from both src/ and dist/.
+      const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+      console.log(pkg.version);
+      return 0;
+    }
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    if (!positionals.length) {
+      console.log(HELP);
+      return 2;
+    }
+  }
+
+  const [cmd, ...rest] = argv;
   const cwd = process.cwd();
   const log = (msg: string) => process.stderr.write(msg + '\n');
   // approve/summary only need the out dir: from the config when there is one, else --out-dir.
-  const outDir = async (): Promise<OutDir> =>
-    values.config || (!values['out-dir'] && findConfigFile(cwd))
-      ? await loadConfig(cwd, values.config)
-      : { outDir: path.resolve(cwd, values['out-dir'] ?? '.pixelgate') };
+  const outDir = async (configFlag: string | undefined, outDirFlag: string | undefined): Promise<OutDir> =>
+    configFlag || (!outDirFlag && findConfigFile(cwd))
+      ? await loadConfig(cwd, configFlag)
+      : { outDir: path.resolve(cwd, outDirFlag ?? '.pixelgate') };
 
   if (cmd === 'run') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: false,
+      options: {
+        config: { type: 'string', short: 'c' },
+        only: { type: 'string', multiple: true },
+        json: { type: 'boolean' },
+        update: { type: 'boolean', short: 'u' },
+        ci: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    if (positionals.length) throw new Error('usage: pixelgate run [--config <file>] [--only <glob>]... [--json] [-u | --ci]');
     if (values.update && values.ci) throw new Error('--update and --ci are mutually exclusive');
     const update = values.update ? 'all' : values.ci ? 'none' : undefined;
     const cfg = await loadConfig(cwd, values.config, { update });
@@ -136,10 +140,11 @@ async function main(argv: string[]): Promise<number> {
           : ''),
     );
     if (cfg.update === 'none' && s.added > 0) {
+      const displayOut = (path.relative(cwd, cfg.outDir) || '.').split(path.sep).join('/');
       log(
         `${s.added} snapshot(s) have no baseline for this platform (${process.platform}). ` +
-          'Their screenshots are in .pixelgate/current/: review them (e.g. from the CI artifact), run `pixelgate approve` ' +
-          '(`--from <downloaded artifact>` on another machine), commit .pixelgate/baseline/.',
+          `Their screenshots are in ${displayOut}/current/: review them (e.g. from the CI artifact), run \`pixelgate approve\` ` +
+          `(\`--from <downloaded artifact>\` on another machine), commit ${displayOut}/baseline/.`,
       );
     }
     log(`report: ${path.join(reportDir(cfg), 'index.html')}`);
@@ -147,13 +152,47 @@ async function main(argv: string[]): Promise<number> {
     return report.failed ? 1 : 0;
   }
   if (cmd === 'approve') {
-    const done = await approve(await outDir(), { only: values.only, prune: values.prune, from: values.from });
+    const { values } = parseArgs({
+      args: rest,
+      allowPositionals: false,
+      options: {
+        config: { type: 'string', short: 'c' },
+        'out-dir': { type: 'string' },
+        from: { type: 'string' },
+        only: { type: 'string', multiple: true },
+        prune: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const done = await approve(await outDir(values.config, values['out-dir']), { only: values.only, prune: values.prune, from: values.from });
     for (const r of done) log(`approved ${r.status} ${r.target} ${r.name}`);
     log(`${done.length} snapshot(s) approved`);
     return 0;
   }
   if (cmd === 'summary') {
-    const report = await readReport(await outDir());
+    const { values } = parseArgs({
+      args: rest,
+      allowPositionals: false,
+      options: {
+        config: { type: 'string', short: 'c' },
+        'out-dir': { type: 'string' },
+        id: { type: 'string' },
+        'report-url': { type: 'string' },
+        'run-url': { type: 'string' },
+        'image-base': { type: 'string' },
+        'accept-command': { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const report = await readReport(await outDir(values.config, values['out-dir']));
     process.stdout.write(
       renderMarkdown(report, {
         id: values.id,
@@ -166,8 +205,32 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (cmd === 'explore') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        engine: { type: 'string' },
+        'time-limit': { type: 'string' },
+        'keep-going': { type: 'boolean' },
+        headed: { type: 'boolean' },
+        width: { type: 'string' },
+        height: { type: 'string' },
+        'device-scale-factor': { type: 'string' },
+        'allow-url': { type: 'string', multiple: true },
+        config: { type: 'string', short: 'c' },
+        'out-dir': { type: 'string' },
+        json: { type: 'boolean' },
+        // Declared only to refuse it with a reason (mobile emulation is not offered for explore).
+        device: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
     if (values.device) throw new Error('explore: --device (mobile emulation) is not supported; use --width/--height/--device-scale-factor');
-    const [, url, spec, ...extra] = positionals;
+    const [url, spec, ...extra] = positionals;
     if (!url || extra.length) throw new Error('usage: pixelgate explore <url> [spec] [options]');
     const num = (name: string, v: string | undefined): number | undefined => {
       if (v === undefined) return undefined;
@@ -198,18 +261,44 @@ ${['PASS', 'FAIL', 'ERROR'][r.exitCode]}  states ${rep.states.length}  violation
         `
 report: ${path.join(r.dir, 'explore.html')}`,
     );
+    if (values.json) process.stdout.write(JSON.stringify(rep, null, 2) + '\n');
     return r.exitCode;
   }
   if (cmd === 'engine') {
-    const sub = positionals[1];
-    if ((sub !== 'install' && sub !== 'path') || positionals.length > 2) throw new Error('usage: pixelgate engine install | path');
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        engine: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const sub = positionals[0];
+    if ((sub !== 'install' && sub !== 'path') || positionals.length > 1) throw new Error('usage: pixelgate engine install | path');
     const p = await resolveEngine({ engine: values.engine, download: sub === 'install', log });
     console.log(p);
     return 0;
   }
   if (cmd === 'skill') {
-    const sub = positionals[1];
-    if ((sub !== undefined && sub !== 'install') || positionals.length > 2) throw new Error('usage: pixelgate skill [install [--dir <dir>]]');
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        dir: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const sub = positionals[0];
+    if ((sub !== undefined && sub !== 'install') || positionals.length > 1) throw new Error('usage: pixelgate skill [install [--dir <dir>]]');
+    if (sub === undefined && values.dir !== undefined) throw new Error('usage: pixelgate skill install --dir <dir>');
     // skills/ sits one level up from both src/ and dist/, like package.json.
     const text = readFileSync(new URL('../skills/pixelgate/SKILL.md', import.meta.url), 'utf8');
     if (sub === undefined) {

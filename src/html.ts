@@ -60,9 +60,11 @@ const more = (n) => (n ? '\\n(+' + n + ' more)' : '');
 // Capture notes: compared only up to the size cap, or pseudo-classes not forced everywhere.
 const noted = (r) => findings(r).length > 0 || !!r.capped || !!r.unreadableStylesheets?.length;
 const withChecks = report.results.filter(noted).length;
-let filter = s.changed + s.error + s.removed > 0 ? 'attention' : withChecks > 0 ? 'checks' : 'all';
+const attentionStatuses = Array.isArray(report.failOn) && report.failOn.includes('added') ? ['changed', 'error', 'removed', 'added'] : ['changed', 'error', 'removed'];
+const attentionCount = attentionStatuses.reduce((n, k) => n + (s[k] || 0), 0);
+let filter = attentionCount > 0 ? 'attention' : withChecks > 0 ? 'checks' : 'all';
 let view = 'side';
-const src = (p) => '../' + p;
+const src = (p) => '../' + String(p).split('/').map(encodeURIComponent).join('/');
 const el = (tag, attrs = {}, kids = []) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) k === 'text' ? (n.textContent = v) : n.setAttribute(k, v);
@@ -148,11 +150,11 @@ function card(r) {
   return c;
 }
 function render() {
-  buttons('filters', [['attention', 'Needs review (' + (s.changed + s.error + s.removed) + ')'], ['checks', 'Checks and notes (' + withChecks + ')'],
+  buttons('filters', [['attention', 'Needs review (' + attentionCount + ')'], ['checks', 'Checks and notes (' + withChecks + ')'],
     ['all', 'All (' + s.total + ')'], ...STATUSES.map((k) => [k, k + ' (' + s[k] + ')'])], () => filter, (v) => (filter = v));
   buttons('views', [['side', 'Side by side'], ['diff', 'Diff only'], ['slider', 'Slider']], () => view, (v) => (view = v));
   const rows = report.results.filter((r) =>
-    filter === 'all' ? true : filter === 'attention' ? ['changed', 'error', 'removed'].includes(r.status)
+    filter === 'all' ? true : filter === 'attention' ? attentionStatuses.includes(r.status)
       : filter === 'checks' ? noted(r) : r.status === filter);
   const list = document.getElementById('list');
   list.replaceChildren(...(rows.length ? rows.map(card) : [el('p', { class: 'empty', text: 'Nothing here.' })]));

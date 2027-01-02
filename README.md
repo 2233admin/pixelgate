@@ -336,7 +336,7 @@ test('card', async ({ page, pixelgate }) => {
 - Not yet: `removed` detection (a filtered run cannot tell a deleted test
   from a skipped one) and merging sharded runs. Keep the Playwright Test
   `outDir` apart from a `pixelgate run` one whose target has the same name,
-  or `run --prune` would see the other's baselines as removed.
+  or `approve --prune` would see the other's baselines as removed.
 
 ## Stable screenshots
 
@@ -684,7 +684,7 @@ With `images-branch` it also shows baseline, current and diff images.
 | input | default | |
 | --- | --- | --- |
 | `working-directory` | `.` | where the pixelgate config is |
-| `command` | `npx --no pixelgate` | how to call the CLI there |
+| `command` | `npx --no -- pixelgate` | how to call the CLI there |
 | `args` | | extra `pixelgate run` arguments, e.g. `--only 'button--*'` |
 | `out-dir` | `.pixelgate` | the config's `outDir` |
 | `artifact-name` | `pixelgate` | one per job; also keeps the jobs' comments apart |
@@ -700,7 +700,7 @@ prints a command like this one, to run in the project:
 
 ```sh
 d=$(mktemp -d) && gh run download <run-id> -R <owner>/<repo> -n pixelgate -D "$d" \
-  && npx --no pixelgate approve --from "$d"
+  && npx --no -- pixelgate approve --from "$d"
 ```
 
 It downloads the artifact and copies its screenshots into
