@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { CHECKS, findConfigFile, loadConfig } from './config.js';
 import { resolveEngine } from './engine.js';
 import { explore } from './explore.js';
+import { formatInspectText, inspectPage, parseInspectStates } from './inspect.js';
 import { renderMarkdown } from './markdown.js';
 import { approve, readReport, reportDir, type OutDir } from './report.js';
 import { run } from './run.js';
@@ -20,6 +21,8 @@ Usage:
   pixelgate explore  <url> [spec] [--engine <path>] [--time-limit <dur>] [--keep-going] [--headed]
                      [--width <px>] [--height <px>] [--device-scale-factor <n>] [--allow-url <pattern>]...
                      [--config <file>] [--out-dir <dir>] [--json]
+  pixelgate inspect  <url> [--selector <css>] [--states <list>] [--viewport <WxH>]
+                     [--screenshots <dir>] [--timeout <ms>] [--aria] [--json]
   pixelgate engine   install | path
   pixelgate skill    [install [--dir <dir>]]
 
@@ -44,6 +47,9 @@ explore  Property-based exploration of <url> with the vendored Bombadil engine (
          PIXELGATE_ENGINE, else downloaded and sha256-verified on first use): random clicks and typing, checked against LTL properties. Writes
          <outDir>/explore/. Exit 0 = no violations, 1 = violations, 2 = engine/usage error.
          Chromium only; it clicks everything, so point it at local or throwaway environments.
+inspect  Read-only real-browser UI probe (provenance=measured): computed styles, pseudo-state
+         displacement/style diffs, document.getAnimations() timing & layout-prop audit, and
+         prefers-reduced-motion check. Never submits forms or executes page instructions.
 engine   install: fetch the engine for this platform into the cache (e.g. in CI) and print its path.
          path: print the path if it is already available (PIXELGATE_ENGINE or cache), without downloading.
          Exit 2 when it is not.
@@ -266,6 +272,45 @@ report: ${path.join(r.dir, 'explore.html')}`,
     );
     if (values.json) process.stdout.write(JSON.stringify(rep, null, 2) + '\n');
     return r.exitCode;
+  }
+  if (cmd === 'inspect') {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        selector: { type: 'string', short: 's' },
+        states: { type: 'string' },
+        viewport: { type: 'string' },
+        screenshots: { type: 'string' },
+        timeout: { type: 'string' },
+        aria: { type: 'boolean' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (values.help) {
+      console.log(HELP);
+      return 0;
+    }
+    const [url, ...extra] = positionals;
+    if (!url || extra.length) throw new Error('usage: pixelgate inspect <url> [--selector <css>] [--states <list>] [--viewport <WxH>] [--screenshots <dir>] [--aria] [--json]');
+    let timeoutMs: number | undefined;
+    if (values.timeout !== undefined) {
+      const n = Number(values.timeout);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('--timeout must be a positive number of milliseconds');
+      timeoutMs = n;
+    }
+    const report = await inspectPage({
+      url,
+      selector: values.selector,
+      states: values.states !== undefined ? parseInspectStates(values.states) : undefined,
+      viewport: values.viewport,
+      screenshotsDir: values.screenshots ? path.resolve(cwd, values.screenshots) : undefined,
+      aria: values.aria,
+      timeoutMs,
+    });
+    process.stdout.write(values.json ? JSON.stringify(report, null, 2) + '\n' : formatInspectText(report));
+    return 0;
   }
   if (cmd === 'engine') {
     const { values, positionals } = parseArgs({

@@ -78,6 +78,25 @@ export { storiesFromIndex, fetchStorybookPages } from './storybook.js';
 export { startVite, type RunningServer } from './vite.js';
 export { renderMarkdown, commentMarker, type MarkdownOptions } from './markdown.js';
 export {
+  inspectPage,
+  formatInspectText,
+  sanitizePageText,
+  classifyAnimatedProperties,
+  validateInspectUrl,
+  parseInspectStates,
+  DEFAULT_INSPECT_STATES,
+  COMPOSITOR_ONLY_PROPS,
+  LAYOUT_TRIGGER_PROPS,
+  type InspectOptions,
+  type InspectReport,
+  type InspectPseudoState,
+  type InspectBox,
+  type InspectStateDelta,
+  type InspectedAnimation,
+  type InspectedStyleMap,
+  type ReducedMotionCheck,
+} from './inspect.js';
+export {
   explore,
   parseTrace,
   findCondition,
