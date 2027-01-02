@@ -6,6 +6,7 @@ import { CHECKS, findConfigFile, loadConfig } from './config.js';
 import { resolveEngine } from './engine.js';
 import { explore } from './explore.js';
 import { formatInspectText, inspectPage, parseInspectStates } from './inspect.js';
+import { renderHandoff } from './handoff.js';
 import { renderMarkdown } from './markdown.js';
 import { approve, readReport, reportDir, type OutDir } from './report.js';
 import { run } from './run.js';
@@ -18,6 +19,7 @@ Usage:
   pixelgate approve  [--config <file> | --out-dir <dir>] [--from <dir>] [--only <glob>]... [--prune]
   pixelgate summary  [--config <file> | --out-dir <dir>] [--id <id>] [--report-url <url>]
                      [--run-url <url>] [--image-base <url>] [--accept-command <cmd>]
+                     [--handoff [--max-words <n>]]
   pixelgate explore  <url> [spec] [--engine <path>] [--time-limit <dur>] [--keep-going] [--headed]
                      [--width <px>] [--height <px>] [--device-scale-factor <n>] [--allow-url <pattern>]...
                      [--config <file>] [--out-dir <dir>] [--json]
@@ -41,7 +43,8 @@ approve  Promote current screenshots (and .aria.yml ARIA snapshots) of
          Without a pixelgate config, uses --out-dir (default .pixelgate).
 summary  Print the last report as Markdown for a pull-request comment or CI job
          summary. --image-base is the URL the report's image paths resolve
-         against (no images without it).
+         against (no images without it). With --handoff, emits a concise
+         coding-agent handoff prompt (default <=500 words) with expected/actual/fix.
 
 explore  Property-based exploration of <url> with the vendored Bombadil engine (--engine,
          PIXELGATE_ENGINE, else downloaded and sha256-verified on first use): random clicks and typing, checked against LTL properties. Writes
@@ -195,6 +198,8 @@ async function main(argv: string[]): Promise<number> {
         'run-url': { type: 'string' },
         'image-base': { type: 'string' },
         'accept-command': { type: 'string' },
+        handoff: { type: 'boolean' },
+        'max-words': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -202,7 +207,19 @@ async function main(argv: string[]): Promise<number> {
       console.log(HELP);
       return 0;
     }
-    const report = await readReport(await outDir(values.config, values['out-dir']));
+    const o = await outDir(values.config, values['out-dir']);
+    const report = await readReport(o);
+    if (values.handoff) {
+      let maxWords: number | undefined;
+      if (values['max-words'] !== undefined) {
+        const n = Number(values['max-words']);
+        if (!Number.isInteger(n) || n < 50) throw new Error('--max-words must be an integer >= 50');
+        maxWords = n;
+      }
+      const outDirLabel = (path.relative(cwd, o.outDir) || '.').split(path.sep).join('/');
+      process.stdout.write(renderHandoff(report, { maxWords, outDirLabel }));
+      return 0;
+    }
     process.stdout.write(
       renderMarkdown(report, {
         id: values.id,

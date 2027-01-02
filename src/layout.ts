@@ -47,6 +47,12 @@ export interface LayoutProblem {
   detail: string;
   /** Elements with the same finding (a list row repeated 40 times is one finding). */
   count?: number;
+  /** Expected invariant (agent-friendly diagnostic triad). */
+  expected?: string;
+  /** Observed measurement (agent-friendly diagnostic triad). */
+  actual?: string;
+  /** Actionable CSS/layout remediation hint. */
+  fix?: string;
 }
 
 /** One element as the browser measured it. Positions are CSS px in the viewport's frame. */
@@ -130,7 +136,16 @@ export function findLayoutProblems(nodes: LayoutNode[], opts: ResolvedLayoutOpti
   const found: LayoutProblem[] = [];
   if (opts.overlap) {
     for (const { a, b, w, h } of overlaps(nodes)) {
-      found.push({ kind: 'overlap', selector: a.selector, other: b.selector, detail: `overlap ${fmt(w)}x${fmt(h)}px` });
+      const detail = `overlap ${fmt(w)}x${fmt(h)}px`;
+      found.push({
+        kind: 'overlap',
+        selector: a.selector,
+        other: b.selector,
+        detail,
+        expected: `No normal-flow sibling overlap between ${a.selector} and ${b.selector}`,
+        actual: detail,
+        fix: 'Adjust gap, margins, or wrapping on the parent container so normal-flow siblings do not collide',
+      });
     }
   }
   for (const n of nodes) {
@@ -140,11 +155,27 @@ export function findLayoutProblems(nodes: LayoutNode[], opts: ResolvedLayoutOpti
       const y = n.clipY && !n.lineClamp && n.clientH > 0 && n.scrollH - n.clientH > TOLERANCE;
       if (x || y) {
         const parts = [x && `${fmt(n.scrollW)}px wide in a ${fmt(n.clientW)}px box`, y && `${fmt(n.scrollH)}px tall in a ${fmt(n.clientH)}px box`];
-        found.push({ kind: 'clipped', selector: n.selector, detail: `cut off: ${parts.filter(Boolean).join(', ')}` });
+        const detail = `cut off: ${parts.filter(Boolean).join(', ')}`;
+        found.push({
+          kind: 'clipped',
+          selector: n.selector,
+          detail,
+          expected: `Content fits inside ${n.selector} without unintentional clipping`,
+          actual: detail,
+          fix: 'Allow wrapping (min-width: 0; overflow-wrap: anywhere), expand the box, or opt into intentional text-overflow: ellipsis / -webkit-line-clamp',
+        });
       }
     }
     if (opts.minTarget !== false && n.interactive && !n.inline && Math.min(n.w, n.h) < opts.minTarget) {
-      found.push({ kind: 'target', selector: n.selector, detail: `${fmt(n.w)}x${fmt(n.h)}px, under ${opts.minTarget}px` });
+      const detail = `${fmt(n.w)}x${fmt(n.h)}px, under ${opts.minTarget}px`;
+      found.push({
+        kind: 'target',
+        selector: n.selector,
+        detail,
+        expected: `Interactive control >= ${opts.minTarget}x${opts.minTarget}px`,
+        actual: detail,
+        fix: `Increase min-width/min-height or padding on ${n.selector} to at least ${opts.minTarget}x${opts.minTarget}px`,
+      });
     }
   }
   const merged = new Map<string, LayoutProblem>();

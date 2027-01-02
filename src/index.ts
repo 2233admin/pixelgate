@@ -87,6 +87,7 @@ export { safeName, resolveUrl } from './names.js';
 export { storiesFromIndex, fetchStorybookPages } from './storybook.js';
 export { startVite, type RunningServer } from './vite.js';
 export { renderMarkdown, commentMarker, type MarkdownOptions } from './markdown.js';
+export { buildDiagnostics, renderHandoff, type DiagnosticItem, type HandoffOptions } from './handoff.js';
 export {
   inspectPage,
   formatInspectText,
