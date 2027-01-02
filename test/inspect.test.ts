@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   classifyAnimatedProperties,
+  formatInspectText,
   inspectPage,
   parseInspectStates,
   sanitizePageText,
@@ -27,6 +28,7 @@ describe('inspect pure helpers (sanitization, animation classification, URL safe
   it('validates URL schemes and pseudo-state lists strictly', () => {
     expect(() => validateInspectUrl('javascript:alert(1)')).toThrow(/unsupported URL protocol/);
     expect(() => validateInspectUrl('data:text/html,hi')).toThrow(/unsupported URL protocol/);
+    expect(() => validateInspectUrl('file:///etc/passwd')).toThrow(/unsupported URL protocol/);
     expect(validateInspectUrl('http://127.0.0.1:3000/test')).toBe('http://127.0.0.1:3000/test');
     expect(parseInspectStates('hover, active')).toEqual(['hover', 'active']);
     expect(() => parseInspectStates('hover,bogus')).toThrow(/unknown state/);
@@ -85,6 +87,22 @@ describe('pixelgate inspect real Chromium probe & mutation tests', () => {
           .janky:hover { width: 180px; }
         </style></head><body>
           <button class="janky" type="button">Janky</button>
+        </body></html>`);
+        return;
+      }
+      if (req.url === '/focus-and-partial-rm') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html><head><title>Focus & Partial RM</title><style>
+          @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+          @keyframes blink { from { opacity: 0.4; } to { opacity: 1; } }
+          .a1 { width: 16px; height: 16px; animation: spin 1s linear infinite; }
+          .a2 { width: 16px; height: 16px; animation: blink 1s ease infinite alternate; }
+          @media (prefers-reduced-motion: reduce) { .a1 { animation: none; } }
+          #ring-btn { padding: 8px 16px; }
+          #ring-btn:focus-visible { outline: 3px solid rgb(37, 99, 235); outline-offset: 2px; }
+        </style></head><body>
+          <div class="a1"></div><div class="a2"></div>
+          <button id="ring-btn" type="button">Focus Me</button>
         </body></html>`);
         return;
       }
@@ -182,5 +200,50 @@ describe('pixelgate inspect real Chromium probe & mutation tests', () => {
     const parsed = JSON.parse(stdout);
     expect(parsed.provenance).toBe('measured');
     expect(parsed.states.hover.deltaBox.dy).toBe(-2);
+  });
+
+  it('detects :focus-visible outline diffs, flags partial reduced-motion, reports httpStatus, formats text with shots/aria, and fails cleanly on missing selector', async () => {
+    const shotDir = path.join(tmp, 'shots-ring');
+    const report = await inspectPage({
+      url: `${baseUrl}/focus-and-partial-rm`,
+      selector: '#ring-btn',
+      states: ['focus-visible'],
+      screenshotsDir: shotDir,
+      aria: true,
+    });
+    expect(report.httpStatus).toBe(200);
+    expect(report.states['focus-visible']?.styleDiff.outlineStyle?.before).toBe('none');
+    expect(report.states['focus-visible']?.styleDiff.outlineStyle?.after).toBe('solid');
+    expect(report.states['focus-visible']?.styleDiff.outlineColor?.after).toBe('rgb(37, 99, 235)');
+    expect(report.states['focus-visible']?.styleDiff.outlineOffset?.after).toBe('2px');
+
+    const text = formatInspectText(report);
+    expect(text).toContain('outlineStyle');
+    expect(text).toContain('screenshots: resting=');
+    expect(text).toContain('focus-visible=');
+    expect(text).toContain('aria:');
+    expect(text).toContain('button "Focus Me"');
+
+    // Partial prefers-reduced-motion (1 of 2 disabled) must still report respectsReducedMotion=false
+    const fullReport = await inspectPage({ url: `${baseUrl}/focus-and-partial-rm` });
+    expect(fullReport.reducedMotion.restingAnimationsNormal).toBe(2);
+    expect(fullReport.reducedMotion.restingAnimationsReduced).toBe(1);
+    expect(fullReport.reducedMotion.respectsReducedMotion).toBe(false);
+    expect(fullReport.reducedMotion.remainingAnimations.length).toBe(1);
+    expect(formatInspectText(fullReport)).toContain('remaining:');
+
+    // HTTP 404 is explicitly surfaced in report + text output
+    const notFound = await inspectPage({ url: `${baseUrl}/does-not-exist` });
+    expect(notFound.httpStatus).toBe(404);
+    expect(formatInspectText(notFound)).toContain('[HTTP 404]');
+
+    // Missing selector throws a clean Node-side message without Playwright UtilityScript stack
+    let errMsg = '';
+    try {
+      await inspectPage({ url: `${baseUrl}/focus-and-partial-rm`, selector: '#missing-node' });
+    } catch (e) {
+      errMsg = e instanceof Error ? e.message : String(e);
+    }
+    expect(errMsg).toBe('inspect: selector "#missing-node" matched no element');
   });
 });

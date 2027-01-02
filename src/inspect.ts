@@ -80,6 +80,10 @@ const STYLE_PROPS = [
   'borderRadius',
   'borderWidth',
   'borderColor',
+  'outlineStyle',
+  'outlineWidth',
+  'outlineColor',
+  'outlineOffset',
   'boxShadow',
   'padding',
   'margin',
@@ -147,6 +151,7 @@ export interface InspectReport {
   measuredAt: string;
   url: string;
   finalUrl: string;
+  httpStatus?: number;
   title: string;
   viewport: { width: number; height: number };
   selector: string;
@@ -174,7 +179,7 @@ export function classifyAnimatedProperties(props: string[]): { compositorOnly: b
   return { compositorOnly, layoutProps };
 }
 
-/** Validates an inspection URL (only http:, https:, or file: are allowed). */
+/** Validates an inspection URL (only http: or https: are allowed; rejects file: to prevent local file disclosure). */
 export function validateInspectUrl(url: string): string {
   let parsed: URL;
   try {
@@ -182,8 +187,8 @@ export function validateInspectUrl(url: string): string {
   } catch {
     throw new Error(`inspect: invalid URL "${url}"`);
   }
-  if (!/^(https?|file):$/.test(parsed.protocol)) {
-    throw new Error(`inspect: unsupported URL protocol "${parsed.protocol}" (expected http:, https:, or file:)`);
+  if (!/^https?:$/.test(parsed.protocol)) {
+    throw new Error(`inspect: unsupported URL protocol "${parsed.protocol}" (expected http: or https:)`);
   }
   return parsed.toString();
 }
@@ -210,10 +215,10 @@ async function readElementSnapshot(
   page: import('playwright').Page,
   selector: string | undefined,
 ): Promise<{ selector: string; box: InspectBox; styles: InspectedStyleMap }> {
-  return page.evaluate(
+  const snap = await page.evaluate(
     ({ sel, props }) => {
       const el = sel ? document.querySelector(sel) : document.body;
-      if (!el) throw new Error(`inspect: selector "${sel}" matched no element`);
+      if (!el) return null;
       const rect = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       const styles: Record<string, string> = {};
@@ -235,6 +240,12 @@ async function readElementSnapshot(
     },
     { sel: selector, props: [...STYLE_PROPS] },
   );
+  if (!snap) {
+    throw new Error(
+      selector ? `inspect: selector "${selector}" matched no element` : 'inspect: document.body is missing',
+    );
+  }
+  return snap;
 }
 
 interface RawAnim {
@@ -363,7 +374,8 @@ export async function inspectPage(opts: InspectOptions): Promise<InspectReport> 
       timezoneId: 'UTC',
     });
     const page = await context.newPage();
-    await page.goto(url, { waitUntil: 'load', timeout: timeoutMs });
+    const navResponse = await page.goto(url, { waitUntil: 'load', timeout: timeoutMs });
+    const httpStatus = navResponse?.status();
     await page.waitForLoadState('networkidle', { timeout: Math.min(5_000, timeoutMs) }).catch(() => {});
     await page.evaluate(() => document.fonts.ready).catch(() => {});
 
@@ -491,7 +503,7 @@ export async function inspectPage(opts: InspectOptions): Promise<InspectReport> 
     const reducedMotion: ReducedMotionCheck = {
       restingAnimationsNormal: restingNormal,
       restingAnimationsReduced: restingReduced,
-      respectsReducedMotion: restingNormal === 0 ? true : restingReduced < restingNormal,
+      respectsReducedMotion: restingReduced === 0,
       remainingAnimations: reducedRaw.map((a) => `${a.selector} (${a.kind}:${a.name})`),
     };
 
@@ -504,6 +516,7 @@ export async function inspectPage(opts: InspectOptions): Promise<InspectReport> 
       measuredAt: new Date().toISOString(),
       url,
       finalUrl,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
       title,
       viewport,
       selector: resting.selector,
@@ -523,9 +536,10 @@ export async function inspectPage(opts: InspectOptions): Promise<InspectReport> 
 
 /** Compact human-readable summary of an `InspectReport`. */
 export function formatInspectText(r: InspectReport): string {
+  const statusTag = r.httpStatus !== undefined && r.httpStatus >= 400 ? ` [HTTP ${r.httpStatus}]` : '';
   const lines: string[] = [
     `pixelgate inspect [provenance=${r.provenance}]`,
-    `url: ${r.finalUrl}`,
+    `url: ${r.finalUrl}${statusTag}`,
     `selector: ${r.selector} (${r.box.width}x${r.box.height}px at ${r.box.x},${r.box.y})`,
     `type: ${r.styles.fontSize} / ${r.styles.lineHeight} weight ${r.styles.fontWeight} (${r.styles.fontFamily})`,
     `box: radius=${r.styles.borderRadius} padding=${r.styles.padding} shadow=${r.styles.boxShadow}`,
@@ -545,5 +559,23 @@ export function formatInspectText(r: InspectReport): string {
   lines.push(
     `reduced-motion: normal=${r.reducedMotion.restingAnimationsNormal} reduced=${r.reducedMotion.restingAnimationsReduced} respects=${r.reducedMotion.respectsReducedMotion}`,
   );
+  if (r.reducedMotion.remainingAnimations.length > 0) {
+    lines.push(`  remaining: ${r.reducedMotion.remainingAnimations.join(', ')}`);
+  }
+  if (r.unreadableStylesheets?.length) {
+    lines.push(`unreadable-stylesheets: ${r.unreadableStylesheets.join(', ')}`);
+  }
+  if (r.screenshots) {
+    const shotParts: string[] = [];
+    if (r.screenshots.resting) shotParts.push(`resting=${r.screenshots.resting}`);
+    for (const [st, file] of Object.entries(r.screenshots.states)) {
+      if (file) shotParts.push(`${st}=${file}`);
+    }
+    if (shotParts.length) lines.push(`screenshots: ${shotParts.join(', ')}`);
+  }
+  if (r.aria !== undefined) {
+    lines.push('aria:');
+    for (const line of r.aria.split('\n')) lines.push(`  ${line}`);
+  }
   return lines.join('\n') + '\n';
 }
