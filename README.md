@@ -468,7 +468,7 @@ Grown crops and capped screenshots are clips of the full page: unlike a plain
 element screenshot they do not scroll the element into view first, so sticky
 headers and lazy content render as they do at the top of the page.
 
-## Checks: accessibility, overflow, errors
+## Checks: accessibility, overflow, layout, errors
 
 Some problems need no baseline to be problems. pixelgate can check every
 snapshot for them, right after its screenshot (Happo: accessibility targets,
@@ -495,9 +495,21 @@ export default defineConfig({
 | --- | --- | --- |
 | `a11y` | axe-core rule violations; for a `selector` snapshot, in the element the screenshot captured | `a11y`: rule id, impact, help link, element count, first selectors |
 | `overflow` | a page wider than the viewport, i.e. one that scrolls sideways | `overflowPx`: how far past the right edge |
+| `layout` | geometry the boxes give away: partly overlapping siblings, content cut off by `overflow: hidden` without an ellipsis, controls under 24px | `layout`: kind, selector, detail |
 | page errors | uncaught exceptions and unhandled promise rejections while rendering (always collected) | `pageErrors` |
 | `consoleErrors` | `console.error` and other error-level console messages while rendering | `consoleErrors`: message and the URL that logged it |
 | `httpErrors` | responses with status 400 or more, and requests that got no response (`net::ERR_*`), while rendering | `httpErrors`: status or failure, method, URL, resource type |
+
+`layout` measures the rendered boxes (no baseline, no model) and reports
+three kinds. `overlap`: two siblings in normal flow that cover part of each
+other (one inside the other, absolute/fixed/sticky boxes and touching edges
+do not count). `clipped`: a box with `overflow: hidden` or `clip` whose
+content is wider or taller than it, with no `text-overflow: ellipsis` or line
+clamp. `target`: a button, input or non-inline link under `minTarget` px on a
+side (default 24, WCAG 2.2 2.5.8; `false` turns it off). `layout: { overlap,
+clipped, minTarget, ignore }` takes `ignore` selectors to leave out; elements
+with the hide attribute, `display: none` and zero-size boxes are skipped.
+Identical findings merge into one with a count; at most 50 are kept.
 
 `consoleErrors` and `httpErrors` take `true` or `{ ignore: [...] }`: findings
 containing one of those strings (the message, or the request URL) are left
@@ -507,11 +519,11 @@ out. Each keeps at most 20 distinct findings per snapshot and counts the rest.
 `/favicon.ico`. With `httpErrors` on, Chromium's own "Failed to load
 resource" console lines are left to it, so a 404 counts once.
 
-Findings are counted in the summary (`summary.a11y`, `summary.overflow`,
+Findings are counted in the summary (`summary.a11y`, `summary.overflow`, `summary.layout`,
 `summary.pageErrors`, `summary.consoleErrors`, `summary.httpErrors`) and shown
 on the review page (filter "Checks"), in the CLI output and in the
 pull-request comment. They fail the run only when `failOn` lists them
-(`'a11y'`, `'overflow'`, `'pageErrors'`, `'consoleErrors'`,
+(`'a11y'`, `'overflow'`, `'layout'`, `'pageErrors'`, `'consoleErrors'`,
 `'httpErrors'`), so you can turn
 a check on, look at what it finds, and then make it gate. `approve` accepts
 pixels, not findings: an approved snapshot that still has a gating finding

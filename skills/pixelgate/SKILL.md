@@ -5,7 +5,7 @@ description: Use when a project gates UI changes with pixelgate (pixelgate-cli, 
 
 # pixelgate for agents
 
-pixelgate screenshots pages or stories, diffs them against baselines, runs a few checks (accessibility, overflow, errors), and exits non-zero when something fails. The exit code is the gate. A full run captures every snapshot and can take minutes, so check only what your change can affect, and leave the full run for before merge.
+pixelgate screenshots pages or stories, diffs them against baselines, runs a few checks (accessibility, overflow, layout, errors), and exits non-zero when something fails. The exit code is the gate. A full run captures every snapshot and can take minutes, so check only what your change can affect, and leave the full run for before merge.
 
 This file is what `pixelgate skill` prints. `pixelgate skill install` writes it to `.claude/skills/pixelgate/SKILL.md` (`--dir <dir>` for another skills folder); re-run that after upgrading pixelgate so the copy matches the CLI.
 
@@ -34,7 +34,7 @@ This file is what `pixelgate skill` prints. `pixelgate skill install` writes it 
 | `error` | the page failed to load, timed out or never held still (animations, clocks, live data). Re-run just that snapshot with `--only`. Never approve it; if it keeps failing, fix the page or the `stabilize` settings. |
 
 - Approve only what you looked at: `pixelgate approve --only '<glob>'`. Plain `pixelgate approve` accepts every changed and added snapshot from the last run.
-- Checks (`a11y`, `overflow`, `pageErrors`, `consoleErrors`, `httpErrors`) are findings, not pixels: they gate only when listed in `failOn`, and `approve` does not clear them. Fix the page.
+- Checks (`a11y`, `overflow`, `layout`, `pageErrors`, `consoleErrors`, `httpErrors`) are findings, not pixels: they gate only when listed in `failOn`, and `approve` does not clear them. Fix the page.
 - ARIA snapshots (`.aria.yml` next to the PNG) are approved together with the screenshot.
 - Write in the commit message which snapshots changed and why.
 
