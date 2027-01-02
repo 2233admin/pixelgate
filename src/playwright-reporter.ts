@@ -31,52 +31,54 @@ export default class PixelgatePlaywrightReporter implements Reporter {
     process.env[REPORTER_ENV] = '1';
   }
 
-  /** `outDir \0 target \0 name` -> row. */
-  private rows = new Map<string, Row>();
-  /** Snapshots claimed by more than one test, by key. */
-  private clashes = new Map<string, Set<string>>();
-  /** Keys each test produced in its latest attempt. */
-  private byTest = new Map<string, string[]>();
+  /** Latest attempt's snapshots per `test.id`, so retries cleanly replace earlier attempts and stale clashes. */
+  private attempts = new Map<string, Array<{ key: string; row: Row }>>();
 
   printsToStdio(): boolean {
     return false;
   }
 
   onBegin(config: FullConfig): void {
+    this.attempts.clear();
     const dirs = new Set(config.projects.map((p) => outDirOf(config, ((p.use as { pixelgateOptions?: PixelgateOptions }).pixelgateOptions ?? {}))));
     // Workers write into these from the first test on, so clear them here, once.
     for (const dir of dirs) {
       rmSync(path.join(dir, 'current'), { recursive: true, force: true });
       rmSync(path.join(dir, 'diff'), { recursive: true, force: true });
+      rmSync(reportDir({ outDir: dir }), { recursive: true, force: true });
     }
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
-    // A retry replaces what the earlier attempt of the same test reported.
-    for (const key of this.byTest.get(test.id) ?? []) if (this.rows.get(key)?.test === test.id) this.rows.delete(key);
-    const keys: string[] = [];
+    const items: Array<{ key: string; row: Row }> = [];
+    const title = test.titlePath().filter(Boolean).join(' > ');
     for (const a of result.attachments) {
       if (a.name !== ATTACHMENT || !a.body) continue;
       const data = JSON.parse(a.body.toString('utf8')) as PixelgateAttachment;
       // Keyed by file: names that map to the same file (`a/b`, `a_b`) collide.
       const key = `${data.outDir}\0${data.result.target}\0${safeName(data.result.name)}`;
-      const title = test.titlePath().filter(Boolean).join(' > ');
-      const other = this.rows.get(key);
-      if (other && other.test !== test.id) {
-        const set = this.clashes.get(key) ?? new Set([other.title]);
-        set.add(title);
-        this.clashes.set(key, set);
-      }
-      this.rows.set(key, { ...data, test: test.id, title });
-      keys.push(key);
+      items.push({ key, row: { ...data, test: test.id, title } });
     }
-    this.byTest.set(test.id, keys);
+    this.attempts.set(test.id, items);
   }
 
   async onEnd(result: FullResult): Promise<{ status?: FullResult['status'] } | undefined> {
+    const rows = new Map<string, Row>();
+    const clashes = new Map<string, Set<string>>();
+    for (const items of this.attempts.values()) {
+      for (const { key, row } of items) {
+        const other = rows.get(key);
+        if (other && other.test !== row.test) {
+          const set = clashes.get(key) ?? new Set([other.title]);
+          set.add(row.title);
+          clashes.set(key, set);
+        }
+        rows.set(key, row);
+      }
+    }
     const byDir = new Map<string, Row[]>();
-    for (const [key, row] of this.rows) {
-      const clash = this.clashes.get(key);
+    for (const [key, row] of rows) {
+      const clash = clashes.get(key);
       const r: SnapshotResult = clash
         ? { ...row.result, status: 'error', error: `snapshot name used by more than one test: ${[...clash].join('; ')}` }
         : row.result;

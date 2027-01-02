@@ -166,14 +166,21 @@ export interface SsimOptions {
   windowSize: number;
 }
 
-/** One colour channel as a grey RGBA image, so ssim.js's grey conversion keeps it as-is. */
-function channel(img: DecodedImage, c: 0 | 1 | 2) {
+/** One colour or alpha channel as a grey RGBA image, so ssim.js's grey conversion keeps it as-is. */
+function channel(img: DecodedImage, c: 0 | 1 | 2 | 3) {
   const data = new Uint8ClampedArray(img.width * img.height * 4);
   for (let i = 0; i < data.length; i += 4) {
     const v = img.data[i + c]!;
     data[i] = v; data[i + 1] = v; data[i + 2] = v; data[i + 3] = 255;
   }
   return { width: img.width, height: img.height, data };
+}
+
+function hasTransparency(a: DecodedImage, b: DecodedImage): boolean {
+  for (let i = 3; i < a.data.length; i += 4) {
+    if (a.data[i] !== 255 || b.data[i] !== 255) return true;
+  }
+  return false;
 }
 
 /**
@@ -193,10 +200,24 @@ function channel(img: DecodedImage, c: 0 | 1 | 2) {
 export const ssimComparator: Comparator<SsimOptions> = (reference, actual, options) => {
   const { width, height, a, b, sizeChanged } = sameCanvas(reference, actual);
   const minSimilarity = options.minSimilarity ?? 0.8;
-  const ssimOptions = { ssim: options.variant ?? 'weber', windowSize: options.windowSize ?? 11, downsample: false } as const;
+  if (width === 0 || height === 0) {
+    const pass = !sizeChanged;
+    return {
+      pass,
+      diffPixels: sizeChanged ? 1 : 0,
+      diffRatio: 0,
+      sizeChanged,
+      diff: options.createDiff ? { width, height, data: new Uint8Array(0) } : null,
+      message: pass ? null : `Size changed: ${reference.width}x${reference.height} -> ${actual.width}x${actual.height}`,
+    };
+  }
+  // Clamp windowSize to the canvas dimensions so small images never produce a negative/empty SSIM map.
+  const windowSize = Math.max(1, Math.min(options.windowSize ?? 11, width, height));
+  const ssimOptions = { ssim: options.variant ?? 'weber', windowSize, downsample: false } as const;
+  const channels: ReadonlyArray<0 | 1 | 2 | 3> = hasTransparency(a, b) ? [0, 1, 2, 3] : [0, 1, 2];
   let mssim = Infinity;
   let map: { width: number; height: number; data: number[] } | undefined;
-  for (const c of [0, 1, 2] as const) {
+  for (const c of channels) {
     const r = ssim(channel(a, c), channel(b, c), ssimOptions);
     mssim = Math.min(mssim, r.mssim);
     if (!map) map = { ...r.ssim_map, data: [...r.ssim_map.data] };
@@ -272,12 +293,14 @@ export function createMatcher(opts: { codec?: Codec; comparator?: Comparator<any
       return (await comparator(codec.decode(a), codec.decode(b), { ...options, createDiff: false })).pass;
     },
     async compare(reference, actual) {
-      const r = await comparator(codec.decode(reference), codec.decode(actual), { ...options, createDiff: true });
+      const refImg = codec.decode(reference);
+      const actImg = codec.decode(actual);
+      const r = await comparator(refImg, actImg, { ...options, createDiff: true });
       const { diff, ...rest } = r;
       return {
         ...rest,
-        width: diff?.width ?? 0,
-        height: diff?.height ?? 0,
+        width: diff?.width ?? Math.max(refImg.width, actImg.width),
+        height: diff?.height ?? Math.max(refImg.height, actImg.height),
         diffPng: diff ? pngCodec.encode(diff) : null,
       };
     },

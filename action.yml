@@ -11,7 +11,7 @@ inputs:
     default: .
   command:
     description: How to call the pixelgate CLI from working-directory.
-    default: npx --no pixelgate
+    default: npx --no -- pixelgate
   args:
     description: "Extra arguments for `pixelgate run`, e.g. `--only 'button--*'`."
     default: ''
@@ -53,17 +53,7 @@ runs:
         PG_COMMAND: ${{ inputs.command }}
         PG_ARGS: ${{ inputs.args }}
         PG_OUT: ${{ inputs.out-dir }}
-      run: |
-        set +e
-        eval "$PG_COMMAND run --ci $PG_ARGS"
-        code=$?
-        set -e
-        case $code in 0) result=pass ;; 1) result=fail ;; *) result=error ;; esac
-        echo "result=$result" >> "$GITHUB_OUTPUT"
-        if [ -f "$PG_OUT/report/report.json" ]; then
-          echo "report=true" >> "$GITHUB_OUTPUT"
-          echo "out=$(cd "$PG_OUT" && pwd)" >> "$GITHUB_OUTPUT"
-        fi
+      run: node "$GITHUB_ACTION_PATH/action/run.mjs" run
 
     - id: upload
       name: Upload report
@@ -99,18 +89,7 @@ runs:
         PG_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         PG_IMAGE_BASE: ${{ steps.images.outputs.base }}
         PG_WD: ${{ inputs.working-directory }}
-      run: |
-        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-        cd_prefix=""
-        [ "$PG_WD" != "." ] && cd_prefix="cd $PG_WD && "
-        accept="${cd_prefix}d=\$(mktemp -d) && gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n $PG_ID -D \"\$d\" && $PG_COMMAND approve --from \"\$d\""
-        args=(summary --out-dir "$PG_OUT" --id "$PG_ID" --run-url "$run_url" --accept-command "$accept")
-        [ -n "$PG_ARTIFACT_URL" ] && args+=(--report-url "$PG_ARTIFACT_URL")
-        [ -n "$PG_IMAGE_BASE" ] && args+=(--image-base "$PG_IMAGE_BASE")
-        file="$RUNNER_TEMP/pixelgate-$PG_ID.md"
-        eval "$PG_COMMAND"' "${args[@]}"' > "$file"
-        cat "$file" >> "$GITHUB_STEP_SUMMARY"
-        echo "file=$file" >> "$GITHUB_OUTPUT"
+      run: node "$GITHUB_ACTION_PATH/action/run.mjs" summary
 
     - name: Comment on the pull request
       if: ${{ !cancelled() && steps.summary.outputs.file != '' && inputs.comment == 'true' && github.event.pull_request.number }}

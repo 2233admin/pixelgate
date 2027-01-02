@@ -5,6 +5,7 @@ import { pngCodec, type Codec, type Matcher } from './compare.js';
 import { HIDE_ATTR, IMPACTS, type A11yOptions, type PageSnap, type ResolvedChecks, type ResolvedConfig, type ResolvedTarget } from './config.js';
 import type { A11yViolation, HttpError } from './report.js';
 import { safeName } from './names.js';
+import { collectLayout, findLayoutProblems, type LayoutProblem } from './layout.js';
 import { matchesAny } from './storybook.js';
 
 export { safeName };
@@ -97,6 +98,10 @@ export interface CaptureResult {
   blocked?: string[];
   a11y?: A11yViolation[];
   overflowPx?: number;
+  /** Geometry findings (`checks.layout`), merged and capped. */
+  layout?: LayoutProblem[];
+  /** Findings past the cap. */
+  layoutDropped?: number;
   /** Normalised ARIA snapshot, when `ariaSnapshot` is on for this snapshot. */
   aria?: string;
   /** Full size of a screenshot that `maxHeight`/`maxWidth` cut off. */
@@ -130,7 +135,12 @@ export async function runAxe(page: Page, root: Locator | undefined, opts: Requir
   try {
     ({ violations } = await axe.analyze());
   } finally {
-    if (scoped) await page.locator(`[${AXE_SCOPE_ATTR}]`).evaluateAll((els, attr) => els.forEach((e) => e.removeAttribute(attr)), AXE_SCOPE_ATTR);
+    if (scoped) {
+      await page
+        .locator(`[${AXE_SCOPE_ATTR}]`)
+        .evaluateAll((els, attr) => els.forEach((e) => e.removeAttribute(attr)), AXE_SCOPE_ATTR)
+        .catch(() => {});
+    }
   }
   const min = IMPACTS.indexOf(opts.minImpact);
   return violations
@@ -190,8 +200,70 @@ export const PSEUDO_CLASSES = ['hover', 'focus', 'focus-visible', 'active'] as c
  * sheets and open shadow roots. Returns the stylesheets it could not read.
  */
 export function forcePseudoClasses(): string[] {
-  const has = /:(hover|focus-visible|focus|active)(?![\w-])/;
-  const all = /:(hover|focus-visible|focus|active)(?![\w-])/g;
+  const pseudos = ['focus-visible', 'hover', 'focus', 'active'];
+  const rewrite = (selector: string, mode: 'is' | 'attr'): string => {
+    let out = '';
+    let quote: string | null = null;
+    let bracketDepth = 0;
+    for (let i = 0; i < selector.length; ) {
+      const ch = selector[i]!;
+      if (quote) {
+        out += ch;
+        if (ch === '\\' && i + 1 < selector.length) {
+          out += selector[i + 1]!;
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '[') {
+        bracketDepth++;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === ']') {
+        if (bracketDepth > 0) bracketDepth--;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (bracketDepth === 0 && ch === ':' && selector[i - 1] !== ':') {
+        let matched: string | undefined;
+        for (const p of pseudos) {
+          const end = i + 1 + p.length;
+          if (selector.startsWith(p, i + 1) && (end === selector.length || !/[\w-]/.test(selector[end]!))) {
+            matched = p;
+            break;
+          }
+        }
+        if (matched) {
+          const end = i + 1 + matched.length;
+          const tail = selector.slice(end);
+          const mTail = /^\s*,\s*\[data-pixelgate-([a-z-]+)\]\s*\)/.exec(tail);
+          const alreadyWrapped = /:is\(\s*$/i.test(out) && mTail?.[1] === matched;
+          if (alreadyWrapped) {
+            out += `:${matched}`;
+          } else {
+            out += mode === 'is' ? `:is(:${matched}, [data-pixelgate-${matched}])` : `[data-pixelgate-${matched}]`;
+          }
+          i = end;
+          continue;
+        }
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  };
   const unreadable: string[] = [];
   const done = new Set<CSSStyleSheet>();
   type Parent = { cssRules: CSSRuleList; insertRule(rule: string, index?: number): number };
@@ -203,16 +275,22 @@ export function forcePseudoClasses(): string[] {
         if (rule.styleSheet) sheet(rule.styleSheet);
         continue;
       }
-      if (rule instanceof CSSStyleRule && has.test(rule.selectorText)) {
+      if (rule instanceof CSSStyleRule) {
         const from = rule.selectorText;
-        rule.selectorText = from.replace(all, (m, p: string) => `:is(${m}, [data-pixelgate-${p}])`);
-        // A browser without `:is()` keeps the old selector: then add a copy keyed on the attribute.
-        if (rule.selectorText === from) {
-          try {
-            parent.insertRule(`${from.replace(all, (_m, p: string) => `[data-pixelgate-${p}]`)} { ${rule.style.cssText} }`, i + 1);
-            i++;
-          } catch {
-            // A selector this context will not take: that state stays unforced.
+        const rewritten = rewrite(from, 'is');
+        if (rewritten !== from) {
+          rule.selectorText = rewritten;
+          // A browser without `:is()` keeps the old selector: then add a copy keyed on the attribute.
+          if (rule.selectorText === from) {
+            const fallback = rewrite(from, 'attr');
+            if (fallback !== from) {
+              try {
+                parent.insertRule(`${fallback} { ${rule.style.cssText} }`, i + 1);
+                i++;
+              } catch {
+                // A selector this context will not take: that state stays unforced.
+              }
+            }
           }
         }
       }
@@ -253,28 +331,60 @@ async function navigate(page: Page, snap: PageSnap, cfg: ResolvedConfig): Promis
  * forced pseudo-classes, fonts and images ready. Returns the stylesheets
  * `applyPseudoClasses` could not read.
  */
-export async function settle(page: Page, snap: CaptureSnap, cfg: ResolvedConfig): Promise<{ unreadableStylesheets: string[] }> {
+export async function settle(
+  page: Page,
+  snap: CaptureSnap,
+  cfg: ResolvedConfig,
+): Promise<{ unreadableStylesheets: string[]; cleanup: () => Promise<void> }> {
   const { stabilize, timeoutMs } = cfg;
-  await page.addStyleTag({ content: STABILIZE_CSS + (stabilize.css ?? '') });
-  if (snap.waitFor) await page.locator(snap.waitFor).first().waitFor({ state: 'visible', timeout: timeoutMs });
-  if (snap.beforeCapture) await snap.beforeCapture(page);
-  // Before fonts and images settle: the forced rules may load some.
-  const unreadableStylesheets: string[] = [];
-  if (cfg.applyPseudoClasses) {
-    for (const frame of page.frames()) {
-      // A frame that navigates or detaches meanwhile has nothing to force.
-      unreadableStylesheets.push(...(await frame.evaluate(forcePseudoClasses).catch(() => [])));
+  const styleEl = await page.addStyleTag({ content: STABILIZE_CSS + (stabilize.css ?? '') });
+  const cleanup = async () => {
+    await styleEl.evaluate((el) => el.parentNode?.removeChild(el)).catch(() => {});
+    await styleEl.dispose().catch(() => {});
+  };
+  try {
+    if (snap.waitFor) await page.locator(snap.waitFor).first().waitFor({ state: 'visible', timeout: timeoutMs });
+    if (snap.beforeCapture) await snap.beforeCapture(page);
+    // Before fonts and images settle: the forced rules may load some.
+    const unreadableStylesheets: string[] = [];
+    if (cfg.applyPseudoClasses) {
+      for (const frame of page.frames()) {
+        // A frame that navigates or detaches meanwhile has nothing to force.
+        unreadableStylesheets.push(...(await frame.evaluate(forcePseudoClasses).catch(() => [])));
+      }
     }
+    await page.evaluate(async (maxWaitMs: number) => {
+      const wait = async () => {
+        await document.fonts.ready;
+        // Let non-lazy or in-viewport images finish decoding; below-the-fold lazy images never load until scrolled.
+        await Promise.all(
+          Array.from(document.images, (img) => {
+            if (img.complete) return null;
+            if (img.loading === 'lazy') {
+              const r = img.getBoundingClientRect();
+              const inView = r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth;
+              if (!inView) return null;
+            }
+            return img.decode().catch(() => null);
+          }),
+        );
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        wait(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, maxWaitMs);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+    }, timeoutMs);
+    if (stabilize.waitMs) await page.waitForTimeout(stabilize.waitMs);
+    return { unreadableStylesheets, cleanup };
+  } catch (e) {
+    await cleanup();
+    throw e;
   }
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    // Let images already in the DOM finish decoding.
-    await Promise.all(
-      Array.from(document.images, (img) => (img.complete ? null : img.decode().catch(() => null))),
-    );
-  });
-  if (stabilize.waitMs) await page.waitForTimeout(stabilize.waitMs);
-  return { unreadableStylesheets };
 }
 
 /** CSS applied only while a screenshot is taken; pierces shadow DOM and frames. */
@@ -311,16 +421,19 @@ export async function captureAria(page: Page, snap: CaptureSnap, cfg: ResolvedCo
     // `ariaSnapshot` has no timeout by default.
     return normalizeAria(await root.ariaSnapshot({ timeout: cfg.timeoutMs }));
   } finally {
-    await page.locator(`[${ARIA_WAS_ATTR}]`).evaluateAll(
-      (els, was) =>
-        els.forEach((e) => {
-          const before = JSON.parse(e.getAttribute(was) ?? 'null') as string | null;
-          if (before === null) e.removeAttribute('aria-hidden');
-          else e.setAttribute('aria-hidden', before);
-          e.removeAttribute(was);
-        }),
-      ARIA_WAS_ATTR,
-    );
+    await page
+      .locator(`[${ARIA_WAS_ATTR}]`)
+      .evaluateAll(
+        (els, was) =>
+          els.forEach((e) => {
+            const before = JSON.parse(e.getAttribute(was) ?? 'null') as string | null;
+            if (before === null) e.removeAttribute('aria-hidden');
+            else e.setAttribute('aria-hidden', before);
+            e.removeAttribute(was);
+          }),
+        ARIA_WAS_ATTR,
+      )
+      .catch(() => {});
   }
 }
 
@@ -382,11 +495,18 @@ export function elementBox(el: Element, grow: boolean): Box {
   const doc = document.documentElement;
   const width = Math.max(doc.scrollWidth, document.body ? document.body.scrollWidth : 0);
   const height = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
-  const x0 = Math.max(0, Math.floor(left + scrollX));
-  const y0 = Math.max(0, Math.floor(top + scrollY));
+  const maxX = Math.max(0, width - 1);
+  const maxY = Math.max(0, height - 1);
+  const x0 = Math.min(maxX, Math.max(0, Math.floor(left + scrollX)));
+  const y0 = Math.min(maxY, Math.max(0, Math.floor(top + scrollY)));
   const x1 = Math.min(width, Math.ceil(right + scrollX));
   const y1 = Math.min(height, Math.ceil(bottom + scrollY));
-  return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) };
+  return {
+    x: x0,
+    y: y0,
+    width: Math.max(1, Math.min(Math.max(1, width - x0), x1 - x0)),
+    height: Math.max(1, Math.min(Math.max(1, height - y0), y1 - y0)),
+  };
 }
 
 /** Runs in the page. Size of the whole scrollable page. */
@@ -528,7 +648,7 @@ export function watchPage(page: Page, checks: ResolvedChecks, blockedHosts?: Set
 
 async function newContext(browser: Browser, target: ResolvedTarget, allow: string[] | undefined): Promise<{
   context: BrowserContext;
-  blocked: Map<Page, Set<string>>;
+  hosts: Set<string>;
 }> {
   const context = await browser.newContext({
     viewport: { width: target.width, height: target.height },
@@ -545,21 +665,21 @@ async function newContext(browser: Browser, target: ResolvedTarget, allow: strin
     // Requests made by a service worker bypass routing; with an allowlist, have none.
     ...(allow ? { serviceWorkers: 'block' as const } : {}),
   });
-  const blocked = new Map<Page, Set<string>>();
+  const hosts = new Set<string>();
   // Only route when asked: a routed context gets no HTTP cache.
   if (allow) {
     await context.route('**/*', (route) => {
       const req = route.request();
       if (isAllowed(req.url(), allow)) return route.continue();
       try {
-        blocked.get(req.frame().page())?.add(bareHost(new URL(req.url()).hostname));
+        hosts.add(bareHost(new URL(req.url()).hostname));
       } catch {
-        // No frame (e.g. a worker): still blocked, just not attributed.
+        // Unparseable URL: still blocked.
       }
       return route.abort('blockedbyclient');
     });
   }
-  return { context, blocked };
+  return { context, hosts };
 }
 
 /**
@@ -587,6 +707,12 @@ export async function shoot(
     const px = await measureOverflow(page);
     if (px > 0) r.overflowPx = px;
   }
+  if (target.checks.layout) {
+    const nodes = await collectLayout(page, rootOf(page, snap), target.checks.layout, cfg.timeoutMs);
+    const { problems, dropped } = findLayoutProblems(nodes, target.checks.layout);
+    if (problems.length) r.layout = problems;
+    if (dropped) r.layoutDropped = dropped;
+  }
   if (target.checks.a11y) {
     const v = await runAxe(page, rootOf(page, snap), target.checks.a11y);
     if (v.length) r.a11y = v;
@@ -599,55 +725,50 @@ export async function captureAll(cfg: ResolvedConfig, snaps: PageSnap[], matcher
   for (const target of cfg.targets) {
     const browser = await ENGINES[target.browser].launch();
     try {
-      let ctx: Awaited<ReturnType<typeof newContext>>;
-      try {
-        ctx = await newContext(browser, target, allow);
-      } catch (e) {
-        // One bad target (e.g. an emulation the engine rejects) fails its snapshots, not the run.
-        const error = e instanceof Error ? (e.message.split('\n')[0] ?? e.message) : String(e);
-        for (const snap of snaps) {
-          await hooks.onCapture({ target: target.dir, name: snap.name, reference: null, error, pageErrors: [] });
-        }
-        continue;
-      }
-      const { context, blocked } = ctx;
       await pool(snaps, cfg.concurrency, async (snap) => {
-        const page = await context.newPage();
-        const hosts = new Set<string>();
-        blocked.set(page, hosts);
-        const log = watchPage(page, target.checks, hosts);
-        // WebSockets bypass `context.route`; give them the same allowlist.
-        if (allow) {
-          await page.routeWebSocket(
-            () => true,
-            (ws) => {
-              if (isAllowed(ws.url(), allow)) return void ws.connectToServer();
-              try {
-                hosts.add(bareHost(new URL(ws.url()).hostname));
-              } catch {
-                // Unparseable URL: still closed.
-              }
-              return ws.close({ code: 1008, reason: 'blocked by pixelgate allowedHostnames' });
-            },
-          );
-        }
         const reference = await hooks.reference(target.dir, snap.name);
-        const r: CaptureResult = { target: target.dir, name: snap.name, reference, ...log };
+        let context: BrowserContext | undefined;
+        let hosts = new Set<string>();
+        let r: CaptureResult = { target: target.dir, name: snap.name, reference, pageErrors: [] };
         try {
+          // Each snapshot gets an isolated BrowserContext so cookies, storage and worker routes never cross-talk.
+          const created = await newContext(browser, target, allow);
+          context = created.context;
+          hosts = created.hosts;
+          const page = await context.newPage();
+          const log = watchPage(page, target.checks, hosts);
+          r = { target: target.dir, name: snap.name, reference, ...log };
+          // WebSockets bypass `context.route`; give them the same allowlist.
+          if (allow) {
+            await page.routeWebSocket(
+              () => true,
+              (ws) => {
+                if (isAllowed(ws.url(), allow)) return void ws.connectToServer();
+                try {
+                  hosts.add(bareHost(new URL(ws.url()).hostname));
+                } catch {
+                  // Unparseable URL: still closed.
+                }
+                return ws.close({ code: 1008, reason: 'blocked by pixelgate allowedHostnames' });
+              },
+            );
+          }
           await navigate(page, snap, cfg);
-          const { unreadableStylesheets } = await settle(page, snap, cfg);
-          if (unreadableStylesheets.length) r.unreadableStylesheets = [...new Set(unreadableStylesheets)];
-          await shoot(page, snap, cfg, target, matcher, r);
+          const { unreadableStylesheets, cleanup } = await settle(page, snap, cfg);
+          try {
+            if (unreadableStylesheets.length) r.unreadableStylesheets = [...new Set(unreadableStylesheets)];
+            await shoot(page, snap, cfg, target, matcher, r);
+          } finally {
+            await cleanup();
+          }
         } catch (e) {
           r.error = e instanceof Error ? (e.message.split('\n')[0] ?? e.message) : String(e);
         } finally {
           if (hosts.size) r.blocked = [...hosts].sort();
-          blocked.delete(page);
-          await page.close();
+          await context?.close().catch(() => {});
         }
         await hooks.onCapture(r);
       });
-      await context.close();
     } finally {
       await browser.close();
     }

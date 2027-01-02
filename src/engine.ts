@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -227,6 +227,7 @@ export async function resolveEngine(opts: ResolveEngineOptions = {}): Promise<st
   if (given) {
     const abs = path.resolve(given);
     if (!existsSync(abs)) throw new Error(`engine binary not found: ${abs}`);
+    if (!statSync(abs).isFile()) throw new Error(`engine path is not a file: ${abs}`);
     return abs;
   }
 
@@ -263,12 +264,12 @@ export async function resolveEngine(opts: ResolveEngineOptions = {}): Promise<st
   const base = (process.env.PIXELGATE_ENGINE_MIRROR || DEFAULT_MIRROR).replace(/\/+$/, '');
   const url = `${base}/v${version}/${entry.file}`;
   const envTimeout = Number(process.env.PIXELGATE_ENGINE_TIMEOUT_MS);
-  const timeoutMs = envTimeout > 0 ? envTimeout : DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_TIMEOUT_MS;
   log(`downloading engine ${url} (sha256 ${entry.sha256})`);
   await mkdir(dir, { recursive: true });
   const tmp = await download(url, entry, final, version, timeoutMs);
+  if (platform !== 'win32') await chmod(tmp, 0o755);
   await install(tmp, final, entry);
-  if (platform !== 'win32') await chmod(final, 0o755);
   log(`engine cached at ${final}`);
   return final;
 }

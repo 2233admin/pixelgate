@@ -79,7 +79,8 @@ export interface ExploreReport {
   pageErrors: string[];
   consoleErrors: string[];
   httpErrors: HttpError[];
-  /** Distinct console errors / failed requests past `MAX_LOGGED`. */
+  /** Distinct page/console errors or failed requests past `MAX_LOGGED`. */
+  pageErrorsDropped?: number;
   consoleErrorsDropped?: number;
   httpErrorsDropped?: number;
 }
@@ -249,7 +250,16 @@ function killTree(child: ChildProcess): void {
     // The engine may have children; `child.kill()` would leave them running.
     spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
   } else {
-    child.kill('SIGKILL');
+    // Kill the process group created via `detached: true`, falling back to the child itself.
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    }
   }
 }
 
@@ -288,7 +298,13 @@ const distinct = <T>(items: T[], key: (t: T) => string): T[] => {
   return items.filter((i) => !seen.has(key(i)) && seen.add(key(i)));
 };
 
-const CHECKS: ResolvedChecks = { overflow: false, consoleErrors: { ignore: [] }, httpErrors: { ignore: [] } };
+function exploreChecks(targetChecks?: ResolvedChecks): ResolvedChecks {
+  return {
+    overflow: false,
+    consoleErrors: { ignore: targetChecks?.consoleErrors?.ignore ?? [] },
+    httpErrors: { ignore: targetChecks?.httpErrors?.ignore ?? [] },
+  };
+}
 
 // --- the run ---------------------------------------------------------------------------------
 
@@ -320,8 +336,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const dir = path.join(outRoot, 'explore');
   const statesDir = path.join(dir, 'states');
   const tracePath = path.join(dir, 'trace.bin');
-  // Headers come from the first Chromium target: this is a Chromium-only command.
-  const headers = cfg?.targets.find((t) => t.browser === 'chromium')?.extraHTTPHeaders;
+  // Headers and log-ignore rules come from the first Chromium target: this is a Chromium-only command.
+  const chromeTarget = cfg?.targets.find((t) => t.browser === 'chromium');
+  const headers = chromeTarget?.extraHTTPHeaders;
+  const checks = exploreChecks(chromeTarget?.checks);
   const allow = cfg?.allowedHostnames && allowList(cfg.allowedHostnames, [{ name: 'explore', url: opts.url } satisfies PageSnap]);
 
   await rm(dir, { recursive: true, force: true });
@@ -371,10 +389,29 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         return route.abort('blockedbyclient');
       });
     }
+    const routeWs = async (p: Page) => {
+      if (!allow) return;
+      await p.routeWebSocket(
+        () => true,
+        (ws) => {
+          if (isAllowed(ws.url(), allow)) return void ws.connectToServer();
+          try {
+            blockedHosts.add(bareHost(new URL(ws.url()).hostname));
+          } catch {
+            // Unparseable URL: still closed.
+          }
+          return ws.close({ code: 1008, reason: 'blocked by pixelgate allowedHostnames' });
+        },
+      );
+    };
     // Passive listeners only: a page.evaluate while the engine runs would pause the page via CDP.
-    const watch = (p: Page) => logs.push(watchPage(p, CHECKS, blockedHosts));
+    const watch = (p: Page) => {
+      logs.push(watchPage(p, checks, blockedHosts));
+      void routeWs(p).catch(() => {});
+    };
     const page = context.pages()[0] ?? (await context.newPage());
-    watch(page);
+    logs.push(watchPage(page, checks, blockedHosts));
+    await routeWs(page);
     context.on('page', watch);
     // Without a navigated page the engine either finds no target or sits on about:blank.
     await page.goto(opts.url);
@@ -406,7 +443,11 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     const engineLog = createWriteStream(path.join(dir, 'engine.log'));
     let stalled = false;
     engineExit = await new Promise<number | null>((resolve, reject) => {
-      const c = spawn(engine, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const c = spawn(engine, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
       child = c;
       const watchdog = setTimeout(() => {
         stalled = true;
@@ -467,6 +508,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   }
 
   const flat = <T>(f: (l: PageLog) => T[]) => logs.flatMap(f);
+  const pageErrors = distinct(flat((l) => l.pageErrors), (s) => s);
   const consoleErrors = distinct(flat((l) => l.consoleErrors), (s) => s);
   const httpErrors = distinct(flat((l) => l.httpErrors), (h) => `${h.method} ${h.url} ${h.status ?? h.failure}`);
   const exitCode = exitCodeFor(parsed.violations.length, engineExit, traceOk);
@@ -478,13 +520,14 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     startedAt,
     durationMs: Date.now() - started,
     engineExitCode: engineExit,
-    ...(error && exitCode === 2 ? { error } : {}),
+    ...(error ? { error } : {}),
     exitCode,
     states: parsed.states,
     violations: parsed.violations,
-    pageErrors: distinct(flat((l) => l.pageErrors), (s) => s).slice(0, MAX_LOGGED),
+    pageErrors: pageErrors.slice(0, MAX_LOGGED),
     consoleErrors: consoleErrors.slice(0, MAX_LOGGED),
     httpErrors: httpErrors.slice(0, MAX_LOGGED),
+    ...(pageErrors.length > MAX_LOGGED ? { pageErrorsDropped: pageErrors.length - MAX_LOGGED } : {}),
     ...(consoleErrors.length > MAX_LOGGED ? { consoleErrorsDropped: consoleErrors.length - MAX_LOGGED } : {}),
     ...(httpErrors.length > MAX_LOGGED ? { httpErrorsDropped: httpErrors.length - MAX_LOGGED } : {}),
   };
@@ -558,7 +601,7 @@ figcaption { margin-top:4px; word-break:break-word; }
 ${report.error ? `<p class="fail">${esc(report.error)}</p>` : ''}
 <h2>Violations (${report.violations.length})</h2>
 ${violations || '<p class="meta">None.</p>'}
-${list('Page errors', report.pageErrors)}${list('Console errors', report.consoleErrors, report.consoleErrorsDropped)}${list('Failed requests', report.httpErrors.map((h) => `${h.method} ${h.url} ${h.status ?? h.failure ?? ''}`), report.httpErrorsDropped)}
+${list('Page errors', report.pageErrors, report.pageErrorsDropped)}${list('Console errors', report.consoleErrors, report.consoleErrorsDropped)}${list('Failed requests', report.httpErrors.map((h) => `${h.method} ${h.url} ${h.status ?? h.failure ?? ''}`), report.httpErrorsDropped)}
 <h2>States (${report.states.length})</h2>
 <div class="strip">
 ${strip}

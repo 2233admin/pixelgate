@@ -101,9 +101,13 @@ export const test = base.extend<{ pixelgateOptions: PixelgateOptions; pixelgate:
         const baseline = baselinePath(cfg, target.dir, name, ext);
         const c: CaptureResult = { target: target.dir, name, reference: existsSync(baseline) ? await readFile(baseline) : null, pageErrors: [] };
         try {
-          const { unreadableStylesheets } = await settle(page, snap, cfg);
-          if (unreadableStylesheets.length) c.unreadableStylesheets = [...new Set(unreadableStylesheets)];
-          await shoot(page, snap, cfg, target, matcher, c);
+          const { unreadableStylesheets, cleanup } = await settle(page, snap, cfg);
+          try {
+            if (unreadableStylesheets.length) c.unreadableStylesheets = [...new Set(unreadableStylesheets)];
+            await shoot(page, snap, cfg, target, matcher, c);
+          } finally {
+            await cleanup();
+          }
         } catch (e) {
           c.error = firstLine(e);
         }

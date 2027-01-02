@@ -67,7 +67,7 @@ pixelgate run --json             # 报告 JSON 打到 stdout，给脚本与 agen
 | 比对方式 | 默认 pixelmatch（逐像素，阈值 0.1，忽略抗锯齿）；也可以换 SSIM，或自己注册 |
 | 检查 | axe 无障碍、横向溢出、页面报错、控制台错误、失败请求；不需要基线，列进 `failOn` 才拦 |
 | ARIA 快照 | 把无障碍树存成 `.aria.yml`，跟截图一起当基线比 |
-| 接入方式 | 独立 CLI；Vite 插件；Vitest 浏览器模式的 `toMatchScreenshot`；Playwright Test 的 reporter |
+| 接入方式 | 独立 CLI；内置 Vite 开发/预览服务器启动；Vitest 浏览器模式的 `toMatchScreenshot`；Playwright Test 的 reporter |
 | 探索 | `pixelgate explore`：随机点击和输入，按 LTL 性质找没想到的坏状态（引擎是 Bombadil） |
 | CI | 本仓库就是一个 GitHub Action：跑门禁、上传报告、写 job 摘要、在 PR 上维护一条评论 |
 

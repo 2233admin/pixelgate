@@ -11,7 +11,7 @@ import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Reporter, Vitest } from 'vitest/node';
 import { createMatcher, pixelmatchComparator } from './compare.js';
-import { targetDir } from './config.js';
+import { isCI, targetDir } from './config.js';
 import { baselinePath, buildReport, currentPath, diffPath, rel, reportDir, writeReport, type SnapshotResult } from './report.js';
 
 export interface PixelgateVitestOptions {
@@ -36,8 +36,11 @@ interface Seen {
   outDir: string;
   target: string;
   name: string;
+  ext: string;
   baselineExisted: boolean;
 }
+
+const normExt = (ext: string | undefined) => (!ext ? '.png' : ext.startsWith('.') ? ext : `.${ext}`);
 
 // Vitest calls the path resolvers and the reporter in the same (main) process,
 // so the reporter learns which snapshots ran from this registry.
@@ -63,10 +66,11 @@ export function pixelgateScreenshots(opts: PixelgateVitestOptions = {}) {
       const outDir = outDirOf(data.root, opts);
       const target = dirOf(data);
       const name = snapshotName(data, data.arg);
-      const file = baselinePath({ outDir }, target, name);
+      const ext = normExt(data.ext);
+      const file = baselinePath({ outDir }, target, name, ext);
       const key = `${outDir}\0${target}\0${name}`;
       if (!registry.has(key)) {
-        registry.set(key, { outDir, target, name, baselineExisted: existsSync(file) });
+        registry.set(key, { outDir, target, name, ext, baselineExisted: existsSync(file) });
       }
       return file;
     },
@@ -75,7 +79,8 @@ export function pixelgateScreenshots(opts: PixelgateVitestOptions = {}) {
       // Vitest asks for `<arg>-reference` (new screenshot, no baseline, CI), `<arg>-actual` and `<arg>-diff`.
       const m = /-(reference|actual|diff)$/.exec(data.arg);
       const name = snapshotName(data, m ? data.arg.slice(0, -m[0].length) : data.arg);
-      return m?.[1] === 'diff' ? diffPath({ outDir }, dirOf(data), name) : currentPath({ outDir }, dirOf(data), name);
+      const ext = normExt(data.ext);
+      return m?.[1] === 'diff' ? diffPath({ outDir }, dirOf(data), name) : currentPath({ outDir }, dirOf(data), name, ext);
     },
   };
 }
@@ -87,10 +92,11 @@ export function pixelgateScreenshots(opts: PixelgateVitestOptions = {}) {
  */
 const measure = createMatcher({ comparator: pixelmatchComparator, options: { threshold: 0.1 } });
 
-export async function classify(seen: Seen): Promise<SnapshotResult> {
+export async function classify(seen: Omit<Seen, 'ext'> & { ext?: string }): Promise<SnapshotResult> {
   const o = { outDir: seen.outDir };
-  const base = baselinePath(o, seen.target, seen.name);
-  const cur = currentPath(o, seen.target, seen.name);
+  const ext = normExt(seen.ext);
+  const base = baselinePath(o, seen.target, seen.name, ext);
+  const cur = currentPath(o, seen.target, seen.name, ext);
   const dif = diffPath(o, seen.target, seen.name);
   const r: SnapshotResult = { target: seen.target, name: seen.name, status: 'unchanged' };
   const hasBase = existsSync(base);
@@ -136,12 +142,14 @@ export class PixelgateReporter implements Reporter {
     for (const [key, seen] of registry) if (seen.outDir === this.outDir) registry.delete(key);
     await rm(path.join(this.outDir, 'current'), { recursive: true, force: true });
     await rm(path.join(this.outDir, 'diff'), { recursive: true, force: true });
+    await rm(reportDir({ outDir: this.outDir }), { recursive: true, force: true });
   }
 
   async onTestRunEnd(): Promise<void> {
     const results = await Promise.all([...registry.values()].filter((s) => s.outDir === this.outDir).map(classify));
     if (results.length === 0) return;
-    const report = buildReport(results, ['changed', 'error']);
+    const failOn = isCI() ? (['changed', 'error', 'added'] as const) : (['changed', 'error'] as const);
+    const report = buildReport(results, [...failOn]);
     await writeReport({ outDir: this.outDir }, report);
     const s = report.summary;
     process.stderr.write(

@@ -6,11 +6,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { devices, type Page } from 'playwright';
 import { CODECS, COMPARATORS, type Codec, type Comparator } from './compare.js';
+import { DEFAULT_MIN_TARGET, type LayoutOptions, type ResolvedLayoutOptions } from './layout.js';
+import { safeName } from './names.js';
 
 export type BrowserName = 'chromium' | 'firefox' | 'webkit';
 export type Status = 'unchanged' | 'changed' | 'added' | 'updated' | 'removed' | 'error';
 /** Findings that need no baseline. Counted in the summary; failing only when listed in `failOn`. */
-export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'consoleErrors' | 'httpErrors';
+export type CheckName = 'pageErrors' | 'a11y' | 'overflow' | 'layout' | 'consoleErrors' | 'httpErrors';
 /** What `failOn` can list: snapshot statuses and check findings. */
 export type FailOn = Status | CheckName;
 export type Impact = 'minor' | 'moderate' | 'serious' | 'critical';
@@ -36,6 +38,11 @@ export interface Checks {
   a11y?: boolean | A11yOptions;
   /** Measure how far the page reaches past the right edge of the viewport. */
   overflow?: boolean;
+  /**
+   * Geometry findings from the boxes the browser laid out, with no baseline: siblings that
+   * partly cover each other, boxes that cut content off, controls under 24px (see `LayoutOptions`).
+   */
+  layout?: boolean | LayoutOptions;
   /** Console messages of level error while the page rendered. */
   consoleErrors?: boolean | LogCheckOptions;
   /** Responses with status 400 or more, and failed requests, while the page rendered. */
@@ -45,12 +52,13 @@ export interface Checks {
 export interface ResolvedChecks {
   a11y?: Required<A11yOptions>;
   overflow: boolean;
+  layout?: ResolvedLayoutOptions;
   consoleErrors?: Required<LogCheckOptions>;
   httpErrors?: Required<LogCheckOptions>;
 }
 
 export const STATUSES: Status[] = ['unchanged', 'changed', 'added', 'updated', 'removed', 'error'];
-export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'consoleErrors', 'httpErrors'];
+export const CHECKS: CheckName[] = ['pageErrors', 'a11y', 'overflow', 'layout', 'consoleErrors', 'httpErrors'];
 export const IMPACTS: Impact[] = ['minor', 'moderate', 'serious', 'critical'];
 const DEFAULT_A11Y_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
@@ -277,7 +285,7 @@ export interface Config {
   /**
    * Statuses and check findings that make `run` exit non-zero.
    * Default `['changed', 'error']`, plus `'added'` when `update` is `none`.
-   * Add `'pageErrors'`, `'a11y'`, `'overflow'`, `'consoleErrors'` or `'httpErrors'` to make those checks gate too.
+   * Add `'pageErrors'`, `'a11y'`, `'overflow'`, `'layout'`, `'consoleErrors'` or `'httpErrors'` to make those checks gate too.
    */
   failOn?: FailOn[];
 }
@@ -363,11 +371,16 @@ export const CONFIG_FILES = [
 export function parseViewport(viewport: string): { width: number; height: number } {
   const m = /^(\d+)x(\d+)$/.exec(viewport.trim());
   if (!m) throw new Error(`Invalid viewport "${viewport}", expected WIDTHxHEIGHT like 1280x720`);
-  return { width: Number(m[1]), height: Number(m[2]) };
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  if (width <= 0 || height <= 0) throw new Error(`Invalid viewport "${viewport}", width and height must be positive`);
+  return { width, height };
 }
 
 const BROWSERS: BrowserName[] = ['chromium', 'firefox', 'webkit'];
 const HIDE_BEHAVIORS: HideBehavior[] = ['hide', 'ignore'];
+const COLOR_SCHEMES = ['light', 'dark', 'no-preference'] as const;
+const REDUCED_MOTIONS = ['reduce', 'no-preference'] as const;
 
 export function resolveChecks(where: string, global: Checks | undefined, own: Checks | undefined): ResolvedChecks {
   const merged = { ...global, ...own };
@@ -376,7 +389,36 @@ export function resolveChecks(where: string, global: Checks | undefined, own: Ch
     const o = merged.a11y === true ? {} : merged.a11y;
     const minImpact = o.minImpact ?? 'minor';
     if (!IMPACTS.includes(minImpact)) throw new Error(`${where}: \`checks.a11y.minImpact\` must be one of ${IMPACTS.join(', ')}`);
-    out.a11y = { tags: o.tags ?? DEFAULT_A11Y_TAGS, disableRules: o.disableRules ?? [], minImpact };
+    const tags = o.tags ?? DEFAULT_A11Y_TAGS;
+    if (!Array.isArray(tags) || tags.some((x) => typeof x !== 'string')) {
+      throw new Error(`${where}: \`checks.a11y.tags\` must be a list of strings`);
+    }
+    const disableRules = o.disableRules ?? [];
+    if (!Array.isArray(disableRules) || disableRules.some((x) => typeof x !== 'string')) {
+      throw new Error(`${where}: \`checks.a11y.disableRules\` must be a list of strings`);
+    }
+    out.a11y = { tags, disableRules, minImpact };
+  }
+  if (merged.layout) {
+    if (merged.layout !== true && (typeof merged.layout !== 'object' || Array.isArray(merged.layout))) {
+      throw new Error(`${where}: \`checks.layout\` must be a boolean or an options object`);
+    }
+    const o = merged.layout === true ? {} : merged.layout;
+    if (o.overlap !== undefined && typeof o.overlap !== 'boolean') {
+      throw new Error(`${where}: \`checks.layout.overlap\` must be a boolean`);
+    }
+    if (o.clipped !== undefined && typeof o.clipped !== 'boolean') {
+      throw new Error(`${where}: \`checks.layout.clipped\` must be a boolean`);
+    }
+    const minTarget = o.minTarget ?? DEFAULT_MIN_TARGET;
+    if (minTarget !== false && (typeof minTarget !== 'number' || !Number.isFinite(minTarget) || minTarget < 0)) {
+      throw new Error(`${where}: \`checks.layout.minTarget\` must be a finite non-negative number of pixels, or false`);
+    }
+    const ignore = o.ignore ?? [];
+    if (!Array.isArray(ignore) || ignore.some((x) => typeof x !== 'string' || !x.trim())) {
+      throw new Error(`${where}: \`checks.layout.ignore\` must be a list of non-empty CSS selectors`);
+    }
+    out.layout = { overlap: o.overlap ?? true, clipped: o.clipped ?? true, minTarget, ignore };
   }
   for (const c of ['consoleErrors', 'httpErrors'] as const) {
     if (!merged[c]) continue;
@@ -407,6 +449,9 @@ function resolveTarget(
   defaultAria = false,
   defaultMax: { maxHeight: number; maxWidth: number } = { maxHeight: DEFAULT_MAX_HEIGHT, maxWidth: 0 },
 ): ResolvedTarget {
+  if (!name.trim() || name === '.' || name === '..' || /[/\\\0]/.test(name) || name.includes('..')) {
+    throw new Error(`Target "${name}": invalid target name (must not be empty, ".", "..", or contain path separators)`);
+  }
   const dev = t.device === undefined ? undefined : devices[t.device];
   if (t.device !== undefined && !dev) {
     throw new Error(`Target "${name}": unknown device "${t.device}". Use a name from Playwright's device list, e.g. "iPhone 15" or "Pixel 7".`);
@@ -420,6 +465,18 @@ function resolveTarget(
   }
   const hideBehavior = t.hideBehavior ?? defaultHide;
   if (!HIDE_BEHAVIORS.includes(hideBehavior)) throw new Error(`Target "${name}": \`hideBehavior\` must be "hide" or "ignore"`);
+  const deviceScaleFactor = t.deviceScaleFactor ?? dev?.deviceScaleFactor ?? 1;
+  if (!Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) {
+    throw new Error(`Target "${name}": \`deviceScaleFactor\` must be a positive number`);
+  }
+  const colorScheme = t.colorScheme ?? 'light';
+  if (!(COLOR_SCHEMES as readonly string[]).includes(colorScheme)) {
+    throw new Error(`Target "${name}": \`colorScheme\` must be one of ${COLOR_SCHEMES.join(', ')}`);
+  }
+  const reducedMotion = t.reducedMotion ?? 'reduce';
+  if (!(REDUCED_MOTIONS as readonly string[]).includes(reducedMotion)) {
+    throw new Error(`Target "${name}": \`reducedMotion\` must be one of ${REDUCED_MOTIONS.join(', ')}`);
+  }
   return {
     name,
     dir: targetDir(name, platformSpecific),
@@ -427,14 +484,14 @@ function resolveTarget(
     device: t.device,
     // An explicit viewport wins; else the device's; the 1280x720 default only without either.
     ...(t.viewport ? parseViewport(t.viewport) : (dev?.viewport ?? parseViewport('1280x720'))),
-    deviceScaleFactor: t.deviceScaleFactor ?? dev?.deviceScaleFactor ?? 1,
+    deviceScaleFactor,
     isMobile,
     hasTouch: dev?.hasTouch ?? false,
     userAgent: dev?.userAgent,
     // At runtime descriptors carry `screen`, but `DeviceDescriptor` does not type it.
     screen: (dev as { screen?: { width: number; height: number } } | undefined)?.screen,
-    colorScheme: t.colorScheme ?? 'light',
-    reducedMotion: t.reducedMotion ?? 'reduce',
+    colorScheme,
+    reducedMotion,
     extraHTTPHeaders: t.extraHTTPHeaders,
     hideBehavior,
     checks: resolveChecks(`Target "${name}"`, checks, t.checks),
@@ -465,10 +522,15 @@ export function resolveConfig(config: Config, rootDir: string, overrides: Config
   }
   const pages = config.pages ?? [];
   const seen = new Set<string>();
+  const seenFiles = new Map<string, string>();
   for (const p of pages) {
     if (!p.name || !p.url) throw new Error('Every page needs `name` and `url`');
     if (seen.has(p.name)) throw new Error(`Duplicate page name "${p.name}"`);
     seen.add(p.name);
+    const fileKey = safeName(p.name);
+    const prev = seenFiles.get(fileKey);
+    if (prev !== undefined) throw new Error(`Duplicate snapshot file name "${fileKey}" (from "${prev}" and "${p.name}")`);
+    seenFiles.set(fileKey, p.name);
     if (p.maxHeight !== undefined) size(`Page "${p.name}": \`maxHeight\``, p.maxHeight);
     if (p.maxWidth !== undefined) size(`Page "${p.name}": \`maxWidth\``, p.maxWidth);
   }
@@ -480,15 +542,41 @@ export function resolveConfig(config: Config, rootDir: string, overrides: Config
   }
 
   const threshold = config.threshold ?? 0.1;
-  if (threshold < 0 || threshold > 1) throw new Error('`threshold` must be within 0..1');
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) throw new Error('`threshold` must be within 0..1');
   const maxDiffPixelRatio = config.maxDiffPixelRatio ?? 0;
+  if (!Number.isFinite(maxDiffPixelRatio) || maxDiffPixelRatio < 0 || maxDiffPixelRatio > 1) {
+    throw new Error('`maxDiffPixelRatio` must be within 0..1');
+  }
+  const concurrency = config.concurrency ?? 4;
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('`concurrency` must be a positive integer');
+  const timeoutMs = config.timeoutMs ?? 30_000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('`timeoutMs` must be a positive number');
+  if (config.stabilize?.waitMs !== undefined && (!Number.isFinite(config.stabilize.waitMs) || config.stabilize.waitMs < 0)) {
+    throw new Error('`stabilize.waitMs` must be a non-negative number');
+  }
+  const stableTimeoutMs = config.stabilize?.stableTimeoutMs ?? 5_000;
+  if (!Number.isFinite(stableTimeoutMs) || stableTimeoutMs < 0) {
+    throw new Error('`stabilize.stableTimeoutMs` must be a non-negative number');
+  }
+  const stableIntervalMs = config.stabilize?.stableIntervalMs ?? 100;
+  if (!Number.isFinite(stableIntervalMs) || stableIntervalMs < 0) {
+    throw new Error('`stabilize.stableIntervalMs` must be a non-negative number');
+  }
+  if (config.stabilize?.fixedTime !== undefined && Number.isNaN(new Date(config.stabilize.fixedTime).getTime())) {
+    throw new Error(`Invalid \`stabilize.fixedTime\` "${config.stabilize.fixedTime}"`);
+  }
 
   const comparators = { ...COMPARATORS, ...config.comparators };
   const cmp = typeof config.comparator === 'string' ? { name: config.comparator } : (config.comparator ?? { name: 'pixelmatch' });
   const fn = comparators[cmp.name];
   if (!fn) throw new Error(`Unknown comparator "${cmp.name}". Available: ${Object.keys(comparators).join(', ')}`);
-  // The top-level shortcuts are pixelmatch options; explicit options win.
-  const cmpOptions = cmp.name === 'pixelmatch' ? { threshold, maxDiffPixelRatio, ...cmp.options } : { ...cmp.options };
+  // Top-level shortcuts forward to built-in comparators; explicit options win.
+  const cmpOptions =
+    cmp.name === 'pixelmatch'
+      ? { threshold, maxDiffPixelRatio, ...cmp.options }
+      : cmp.name === 'ssim' && config.maxDiffPixelRatio !== undefined
+        ? { maxDiffPixelRatio, ...cmp.options }
+        : { ...cmp.options };
 
   const codecs = { ...CODECS, ...config.codecs };
   const format = config.format ?? 'png';
@@ -513,14 +601,14 @@ export function resolveConfig(config: Config, rootDir: string, overrides: Config
     maxDiffPixelRatio,
     comparator: { name: cmp.name, fn, options: cmpOptions },
     codec,
-    concurrency: Math.max(1, config.concurrency ?? 4),
-    timeoutMs: config.timeoutMs ?? 30_000,
+    concurrency,
+    timeoutMs,
     includeOutlinesAndShadows: config.includeOutlinesAndShadows ?? false,
     applyPseudoClasses: config.applyPseudoClasses ?? false,
     stabilize: {
       ...config.stabilize,
-      stableTimeoutMs: config.stabilize?.stableTimeoutMs ?? 5_000,
-      stableIntervalMs: config.stabilize?.stableIntervalMs ?? 100,
+      stableTimeoutMs,
+      stableIntervalMs,
     },
     mask: config.mask ?? [],
     maskColor: config.maskColor,
